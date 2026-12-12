@@ -84,9 +84,19 @@ fi
 # Upgrade from an early build: its unit had a customer-specific name. Stop and remove it so two servers never
 # fight over the same port and radios. Its install folder and results are left in place (logs/ may hold results).
 if [ -f "/etc/systemd/system/${OLD_UNIT}.service" ]; then
+  # where the old build lived: its WorkingDirectory (falls back to the folder of its server.py)
+  OLD_DIR="$(sed -n 's/^WorkingDirectory=//p' "/etc/systemd/system/${OLD_UNIT}.service" | head -1)"
+  [ -n "$OLD_DIR" ] || OLD_DIR="$(sed -n 's#^ExecStart=.* \(/[^ ]*\)/src/server.py.*#\1#p' "/etc/systemd/system/${OLD_UNIT}.service" | head -1)"
   warn "found the old ${OLD_UNIT} service - stopping and removing it (its files and results are kept)"
   systemctl disable --now "$OLD_UNIT" >/dev/null 2>&1 || true
   rm -f "/etc/systemd/system/${OLD_UNIT}.service"
+  # carry its saved test results and captures over, so the page still lists them (copy, never overwrite; the old folder stays)
+  if [ -n "$OLD_DIR" ] && [ -d "$OLD_DIR/logs" ] && [ "$(readlink -f "$OLD_DIR")" != "$(readlink -f "$INSTALL_DIR")" ]; then
+    mkdir -p "$INSTALL_DIR/logs"
+    N_OLD=$(find "$OLD_DIR/logs" -type f | wc -l)
+    cp -a -n "$OLD_DIR/logs/." "$INSTALL_DIR/logs/"
+    ok "copied $N_OLD saved result/capture file(s) from $OLD_DIR/logs to $INSTALL_DIR/logs (the old folder is left as it was)"
+  fi
 fi
 log "Writing $UNIT_PATH ..."
 sed -e "s#__INSTALL_DIR__#$INSTALL_DIR#g" -e "s#__GUI_PORT__#$GUI_PORT#g" -e "s#__GUI_HOST__#$GUI_HOST#g" \

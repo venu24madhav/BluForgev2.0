@@ -114,39 +114,33 @@ an updated package) to update an existing install in place.
 what it touches before running it as root):
 1. Checks `python3` and `bluetoothctl` are present and reports the hci
    devices currently visible (warns, doesn't block, if none are found yet).
-2. Copies `src/` and `docs/` into the install directory.
-3. Writes **one new file**, `/etc/systemd/system/bluforge.service`
-   (from the template, with your `INSTALL_DIR`/`GUI_PORT` filled in),
-   `daemon-reload`s, and `enable`s + `restart`s it.
-4. Polls the service's own `/api/status` for up to 15s to confirm it's
+2. Copies `src/`, `tests/` and `docs/` into the install directory.
+3. Installs the BlueZ helper `/usr/local/sbin/bluforge-bluez` (used by the
+   page's "Install BlueZ" button).
+4. **Upgrade from an early build only:** if the old `ericsson-bluforge`
+   service exists, it is stopped and its service file removed, and its saved
+   test results (`logs/`) are **copied** into the new install so the page
+   still lists them. The old folder is left as it was; delete it yourself
+   once you are happy (`/opt/ericsson-bluforge`).
+5. Writes `/etc/systemd/system/bluforge.service` (from the template, with
+   your `INSTALL_DIR`/`GUI_PORT` filled in), `daemon-reload`s, and
+   `enable`s + `restart`s it.
+6. Polls the service's own `/api/health` for up to 15s to confirm it's
    actually serving before declaring success.
 
-It does not touch any other file, package, or service on the machine.
+It does not install any package and does not touch any other service.
 
-> **What was actually verified:** ran this exact `install.sh` into a
-> throwaway directory on a different port on this same unit (so as not to
-> disturb the live demo already running on :5480), confirmed the systemd
-> unit was written correctly, enabled, and started, and that
-> `GET /api/status` responded with HTTP 200 within the 15s window.
-
-### If you want manual start instead of auto-start-on-boot
-
-This project's default install **does** enable the systemd unit (auto-starts
-on boot). If you'd rather start it by hand every time (the choice made for
-*this* unit, per an explicit decision — see `docs/INSTALL_LOG.md`), disable
-the auto-start after installing:
-
-```bash
-sudo systemctl disable bluforge
-```
-
-Then start/stop it manually whenever you want it running:
-
-```bash
-sudo systemctl start bluforge     # or: stop
-# or run it directly in a terminal (useful for watching live logs):
-cd /opt/bluforge && sudo python3 src/server.py --port 5480
-```
+> **What was actually verified (13 Dec 2026, BluForge 1.4.0):** the offline
+> package was installed with exactly the commands above on the two-radio
+> resource 192.168.204.24 (Fedora, Python 3.12, BlueZ 5.77), which ran an
+> early build as `ericsson-bluforge`. The installer retired the old service,
+> copied its 93 saved result files, started `bluforge`, and reported the page
+> up. Checked afterwards: the page and `/api/health` answer (version 1.4.0,
+> both radios seen, results folder writable), the 40 saved results are listed,
+> their HTML/PDF reports open, the service is enabled for boot, and the
+> manager's page (cluster) shows the resource online. The package's own
+> self-test (`tests/`, 599 checks) passes. Not yet re-checked after this
+> install: a real earbud run.
 
 ## 6. Step 4 — Verify the new hardware actually supports this, before trusting the GUI
 
