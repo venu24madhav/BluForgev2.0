@@ -16,6 +16,7 @@ Written for someone new to the project. Each guide explains every constant, clas
 | 7 | `06_gui_main_page.md` | `index.html`, `style.css`, `app.js` | the main web page and the BLE Sniff tab |
 | 8 | `07_gui_classic_tab.md` | `classic.js` | the Classic tab, live metrics and charts |
 | 9 | `09_install_deploy_bluez.md` | `deploy/*`, `desktop/*` | packaging, installing, the BlueZ install/removal tool |
+| 10 | `10_reports.md` | `bluforge_report.py`, `report_a2dp.py`, `report_render.py`, `pdf_writer.py` | the downloadable PDF/HTML A2DP report: model, checks, renderers, route |
 
 ## The 30-second version
 ```
@@ -124,3 +125,20 @@ Two changes since these guides were written; the guides were not rewritten, so r
   the event stream and the start / stop / action routes, and `static/app.js`, `classic.js`, `index.html` and `style.css` show the units
   and unit-qualified radio names. Overview: `../CLUSTER.md`. Tests: `tests/test_cluster.py` (no hardware), `tests/hw_cluster.py` (loopback + real radios).
 - Line numbers cited for `server.py`, `app.js`, `classic.js` and `index.html` have moved again; search by function name.
+
+## Conformance runner (added 2026-12-06)
+Not covered by guides 01-09 above; start with `../CONFORMANCE.md` (what it does, what it claims, how to run it).
+| File | What it is |
+|---|---|
+| `conf_catalog.py` | SIG test-case IDs (A2DP/SNK, AVDTP/SNK, IOPT), BluForge procedures, how each ID links to them |
+| `conf_trace.py` | HCI monitor recorder, BTSnoop read/write, ACL -> L2CAP -> AVDTP decoder, command/response pairing |
+| `conf_sbc.py`, `conf_sdp.py` | SBC capability/configuration checks; A2DP Sink SDP record parsing (sdptool output) |
+| `conf_runner.py` | DUT profile, the 11 procedures, verdict rules, per-SIG-ID verdicts (hardware-independent) |
+| `conf_station.py` | the real tester (BlueZ + PipeWire + monitor), operator prompt I/O, the `conformance` job |
+| `conf_report.py` | report.html / report.json / testcases.csv / trace.btsnoop + results-list summary |
+| `conf_ts_import.py` | loads SIG test-suite titles from the user's PDFs into a local file |
+| `static/conformance.js` | the Conformance panel on the Classic tab |
+
+Bug found on the way and fixed in this tree: `decode_sbc` read block length and subbands in reverse (the 1.3.0 reports showed
+"up to 771.8 kbit/s" for a 328.0 kbit/s link). The upload's other two fixes (`latency`/`min_active_pct` dropped by
+`build_classic_argv`, `GLib` used without PyGObject) were already fixed in 1.3.0.

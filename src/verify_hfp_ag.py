@@ -20,6 +20,7 @@ def hf_script(sock, out):
     tx("AT+CIND?"); out["cind"] = rx()
     tx("AT+CMER=3,0,0,1"); out["cmer"] = rx()
     tx("AT+CHLD=?"); out["chld"] = rx()
+    tx("AT+CLIP=1"); rx()                    # caller ID only once the HF enables it (HFP 4.23)
     tx("AT+VGS=9"); rx(); tx("AT+VGM=5"); rx()
     sock.settimeout(3.0)
     while "RING" not in "".join(seen):
@@ -35,7 +36,8 @@ out = {}
 t = threading.Thread(target=hf_script, args=(b_sock, out), daemon=True); t.start()
 ag = h.AudioGateway(a_sock)
 assert ag.establish_slc(5), "SLC did not complete"
-ag.pump(0.8)
+end = time.time() + 0.8                   # pump() reads one chunk per call: keep pumping for 0.8 s
+while time.time() < end: ag.pump(0.1)
 ag.ring("+15551234567")
 end = time.time() + 3
 while time.time() < end and not ag.answered: ag.pump(0.2)

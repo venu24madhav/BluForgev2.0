@@ -97,7 +97,8 @@ plain `pacat`, so it is the combination "internal receiver on PulseAudio", not a
 a real speaker. Mitigation: the interference stream resumes the sink within about half a second whenever PulseAudio suspends it
 (`PulseSinkKeeper`); on the resource that took the active share from 0-25 % (run flagged) to 90.5 % (suspended 4.6 s of 48 s, 8 resumes,
 2341 of 2342 packets accounted for, run passes), and the result reports every suspend (`stream_control`, `pulse_sink_resumes`). The
-A2DP test on PulseAudio stays refused by design (no underrun counting). Also found on that unit: the stored pairing of its two radios was
+A2DP test on PulseAudio was refused at this point (no underrun counting; changed on 2026-11-25: it now runs and reports underruns as "not
+measured", see `REPORTS.md`). Also found on that unit: the stored pairing of its two radios was
 stale (bluetoothd "avdtp_connect_cb: Permission denied") and `link-local` said "already paired"; it had to be removed and redone.
 Remaining decision: the documented prerequisite is PipeWire; run Classic audio tests on PipeWire units where the gaps matter.
 

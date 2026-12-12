@@ -10,17 +10,17 @@
 #   ./package-offline.sh [output.tar.gz]
 #
 # Then on the new machine:
-#   tar xzf ericsson-bluforge-offline-*.tar.gz
-#   cd ericsson-bluforge
+#   tar xzf bluforge-offline-*.tar.gz
+#   cd bluforge
 #   sudo ./install.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 PROJECT_ROOT="$(dirname "$HERE")"   # deploy/ is one level under the project root
-OUT="${1:-/tmp/ericsson-bluforge-offline-$(date +%Y%m%d_%H%M%S).tar.gz}"
+OUT="${1:-/tmp/bluforge-offline-$(date +%Y%m%d_%H%M%S).tar.gz}"
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-PKG="$STAGE/ericsson-bluforge"
+PKG="$STAGE/bluforge"
 mkdir -p "$PKG"
 
 cp -a "$PROJECT_ROOT/src" "$PKG/src"
@@ -38,13 +38,14 @@ cp -a "$PROJECT_ROOT/docs" "$PKG/docs" 2>/dev/null || true
 if [ -d "$PROJECT_ROOT/tests" ]; then
   cp -a "$PROJECT_ROOT/tests" "$PKG/tests"
   find "$PKG/tests" -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
+  chmod +x "$PKG/tests/run_tests.sh"
 fi
-cp "$HERE/install.sh" "$HERE/ericsson-bluforge.service" "$HERE/bluforge-bluez.sh" "$PKG/"
+cp "$HERE/install.sh" "$HERE/bluforge.service" "$HERE/bluforge-bluez.sh" "$PKG/"
 chmod +x "$PKG/install.sh" "$PKG/bluforge-bluez.sh"
 
 cat > "$PKG/README-INSTALL.txt" <<'EOF'
-Ericsson BLE Demo - Offline Installation
-=========================================
+BluForge - Offline Installation
+================================
 Target: any Fedora/RHEL-family machine with Intel BE200 Bluetooth
 controllers. BlueZ is NOT part of this package: the end-user installs it
 (GUI button, or `sudo bluforge-bluez install`; offline: `--offline-dir DIR`).
@@ -63,22 +64,25 @@ Bluetooth radios. The page on the manager then lists, and controls, the radios o
 See docs/CLUSTER.md.
 
 Verify:
-  systemctl status ericsson-bluforge
-  journalctl -u ericsson-bluforge -f
+  systemctl status bluforge
+  journalctl -u bluforge -f
 
 Re-running install.sh is always safe (updates the existing install in place).
 
 What's inside:
-  src/                 the engine + GUI (bluforge_cli.py, server.py, hci_raw.py,
-                        ble_ad.py, ble_channels.py, cluster.py (manager <-> resources), static/ web GUI)
+  src/                 the engine + GUI (bluforge_cli.py, bluforge_classic.py, server.py, hci_raw.py,
+                        ble_ad.py, ble_channels.py, cluster.py (manager <-> resources),
+                        conf_*.py conformance runner, static/ web GUI)
+  tests/               hardware-free regression suite (cd tests && ./run_tests.sh)
+  docs/CONFORMANCE.md  what the A2DP Sink conformance runner does, and what it does not claim
   docs/INSTALL_LOG.md   dated log of every file/package/service this project
                         ever added on the machine it was built on - read this
                         if anything here needs adapting to a different unit
   install.sh            the installer (this file's sibling)
-  ericsson-bluforge.service   the systemd unit template install.sh fills in
+  bluforge.service      the systemd unit template install.sh fills in
 EOF
 
-tar czf "$OUT" -C "$STAGE" ericsson-bluforge
+tar czf "$OUT" -C "$STAGE" bluforge
 SIZE=$(du -h "$OUT" | cut -f1)
 echo "[+] wrote $OUT ($SIZE)"
-echo "[+] copy it to the new machine and run: tar xzf $(basename "$OUT") && cd ericsson-bluforge && sudo ./install.sh"
+echo "[+] copy it to the new machine and run: tar xzf $(basename "$OUT") && cd bluforge && sudo ./install.sh"

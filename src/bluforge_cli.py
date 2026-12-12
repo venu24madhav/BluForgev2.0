@@ -712,7 +712,7 @@ def cmd_caps(a):
 # ---------------------------------------------------------------- CLI
 def main():
     p = argparse.ArgumentParser(prog="bluforge_cli.py",
-                                 description="BE200 BLE adv + interference engine (multi-radio)")
+                                 description="BluForge BLE advertising + interference engine (multi-radio)")
     p.add_argument("--dev", type=int, default=0, help="hci device index 0-7 (default 0)")
     sub = p.add_subparsers(dest="cmd", required=True)
 

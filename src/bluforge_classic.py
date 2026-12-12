@@ -67,6 +67,9 @@ IF_TRANSPORT = "org.bluez.MediaTransport1"
 IF_PLAYER = "org.bluez.MediaPlayer1"
 IF_PROPS = "org.freedesktop.DBus.Properties"
 IF_OM = "org.freedesktop.DBus.ObjectManager"
+IF_ENDPOINT = "org.bluez.MediaEndpoint1"
+A2DP_SINK_UUID = "0000110b-0000-1000-8000-00805f9b34fb"
+A2DP_SOURCE_UUID = "0000110a-0000-1000-8000-00805f9b34fb"
 
 STOP = threading.Event()
 
@@ -214,12 +217,21 @@ class BZ:
         def rem_cb(conn, sender, path, iface, sig, params, *_):
             p, ifs = params.unpack()
             handler("removed", p, list(ifs), None)
-        self.conn.signal_subscribe(BLUEZ, IF_PROPS, "PropertiesChanged", None, None,
-                                   Gio.DBusSignalFlags.NONE, props_cb)
-        self.conn.signal_subscribe(BLUEZ, IF_OM, "InterfacesAdded", None, None,
-                                   Gio.DBusSignalFlags.NONE, add_cb)
-        self.conn.signal_subscribe(BLUEZ, IF_OM, "InterfacesRemoved", None, None,
-                                   Gio.DBusSignalFlags.NONE, rem_cb)
+        return [self.conn.signal_subscribe(BLUEZ, IF_PROPS, "PropertiesChanged", None, None,
+                                           Gio.DBusSignalFlags.NONE, props_cb),
+                self.conn.signal_subscribe(BLUEZ, IF_OM, "InterfacesAdded", None, None,
+                                           Gio.DBusSignalFlags.NONE, add_cb),
+                self.conn.signal_subscribe(BLUEZ, IF_OM, "InterfacesRemoved", None, None,
+                                           Gio.DBusSignalFlags.NONE, rem_cb)]
+
+    def unsubscribe(self, ids):
+        """Stop the handlers of an earlier subscribe() (a test series runs several jobs in one process: the handlers of a
+        finished run must not count the next run's disconnects)."""
+        for i in ids or []:
+            try:
+                self.conn.signal_unsubscribe(i)
+            except Exception:
+                pass
 
 
 def pump(seconds):
@@ -334,6 +346,23 @@ def adapter_info(bz):
             "discoverable": p.get("Discoverable"), "discovering": p.get("Discovering"),
             "class": "0x%06x" % p["Class"] if "Class" in p else None,
             "modalias": p.get("Modalias")}
+
+
+def device_identity(bz, addr):
+    """What the DUT calls itself (BlueZ's alias, class, profiles), saved in the result so a report can name the device."""
+    try:
+        d = human_dev(bz.props(bz.dev_path(addr), IF_DEVICE) or {})
+    except Exception:
+        return None
+    return {"name": d["name"], "class": d["class"], "icon": d["icon"], "modalias": d["modalias"], "profiles": d["uuids"]}
+
+
+def radio_identity(bz):
+    """The radio the test ran on: its index and Bluetooth address."""
+    try:
+        return {"hci": bz.hci, "addr": adapter_info(bz).get("addr")}
+    except Exception:
+        return {"hci": bz.hci, "addr": None}
 
 
 def ensure_powered(bz):
@@ -487,9 +516,13 @@ def decode_sbc(conf):
     b0, b1, minbp, maxbp = conf[0], conf[1], conf[2], conf[3]
     freq = next((f for bit, f in ((0x80, 16000), (0x40, 32000), (0x20, 44100), (0x10, 48000)) if b0 & bit), None)
     mode = next((m for bit, m in ((0x08, "mono"), (0x04, "dual"), (0x02, "stereo"), (0x01, "joint")) if b0 & bit), None)
-    blocks = next((n for bit, n in ((0x80, 16), (0x40, 12), (0x20, 8), (0x10, 4)) if b1 & bit), None)
-    sub = next((n for bit, n in ((0x08, 8), (0x04, 4)) if b1 & bit), None)
-    out = {"freq": freq, "mode": mode, "blocks": blocks, "subbands": sub,
+    # A2DP spec SBC codec information element, octet 1: block length b7=4 b6=8 b5=12 b4=16, subbands b3=4 b2=8,
+    # allocation b1=SNR b0=Loudness (same as BlueZ a2dp-codecs.h). The usual negotiated value 0x15 = 16 blocks,
+    # 8 subbands, Loudness. (Earlier versions read the block and subband bits in reverse.)
+    blocks = next((n for bit, n in ((0x80, 4), (0x40, 8), (0x20, 12), (0x10, 16)) if b1 & bit), None)
+    sub = next((n for bit, n in ((0x08, 4), (0x04, 8)) if b1 & bit), None)
+    alloc = "snr" if b1 & 0x02 else "loudness" if b1 & 0x01 else None
+    out = {"freq": freq, "mode": mode, "blocks": blocks, "subbands": sub, "allocation": alloc,
            "bitpool_min": minbp, "bitpool_max": maxbp}
     if freq and mode and blocks and sub:
         ch = 1 if mode == "mono" else 2
@@ -512,11 +545,9 @@ def transport_info(bz, addr):
     codec = p.get("Codec")
     t = {"path": path, "state": p.get("State"), "codec": codec_name(codec, conf),
          "volume": p.get("Volume"), "delay_ms": (p["Delay"] / 10.0) if "Delay" in p else None,
-         "uuid": p.get("UUID")}
+         "uuid": p.get("UUID"), "config_hex": conf.hex()}      # raw bytes always: the conformance checks need them
     if codec == 0:
         t["sbc"] = decode_sbc(conf)
-    else:
-        t["config_hex"] = conf.hex()
     return t
 
 
@@ -804,12 +835,37 @@ def pick_a2dp_profile(card, codec=None):
 
 
 # ============================================================ audio source
-def gen_pcm(kind, rate=48000, seconds=10):
+def level_factor(level):
+    """Playback level as a factor: 100 (default) = the test signal as it always was, 3 = very quiet. Does not change the Bluetooth
+    data rate (SBC and AAC are sent at their set rate whatever the level), only how loud the DUT plays."""
+    try:
+        v = float(level)
+    except (TypeError, ValueError):
+        return 1.0
+    return min(1.0, max(0.0, v / 100.0)) if v > 0 else 1.0
+
+
+def scale_pcm(pcm, factor):
+    """16-bit little-endian PCM scaled by `factor` (<1 = quieter)."""
+    if factor >= 1.0:
+        return pcm
+    import array
+    a = array.array("h")
+    a.frombytes(bytes(pcm[:len(pcm) - len(pcm) % 2]))
+    if sys.byteorder == "big":
+        a.byteswap()
+    a = array.array("h", (int(x * factor) for x in a))
+    if sys.byteorder == "big":
+        a.byteswap()
+    return a.tobytes()
+
+
+def gen_pcm(kind, rate=48000, seconds=10, level=100):
     """Return interleaved s16le stereo bytes for one loop of the test signal."""
     n = rate * seconds
     out = bytearray()
     rng = random.Random(1234)
-    amp = 0.25 * 32767            # -12 dBFS
+    amp = 0.25 * 32767 * level_factor(level)            # -12 dBFS at level 100
     for i in range(n):
         t = i / float(rate)
         if kind == "tone":
@@ -908,10 +964,11 @@ class FfmpegStreamer:
     -> pw-cat. Streamed through a pipe, so file length is irrelevant and nothing
     is held in memory. Same interface as Streamer."""
 
-    def __init__(self, audio, target, path, latency_ms, name):
+    def __init__(self, audio, target, path, latency_ms, name, level=100):
+        f = level_factor(level)
         self.ff = subprocess.Popen(
             ["ffmpeg", "-nostdin", "-loglevel", "error", "-stream_loop", "-1", "-i", path, "-vn",
-             "-map", "0:a:0", "-f", "s16le", "-ar", "48000", "-ac", "2", "-"],
+             "-map", "0:a:0"] + (["-af", "volume=%.4f" % f] if f < 1.0 else []) + ["-f", "s16le", "-ar", "48000", "-ac", "2", "-"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         cmd = audio.playback_cmd(target, 48000, 2, latency_ms, name)
         self.proc = audio.popen(cmd, stdin=self.ff.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -1204,8 +1261,8 @@ def do_connect(bz, addr, timeout, prefer_bredr=False):
             pass
         time.sleep(0.5)
         try:
-            bz.call_loop(dp, IF_DEVICE, "ConnectProfile", GLib.Variant("(s)", ("0000110b-0000-1000-8000-00805f9b34fb",)),
-                         int(first * 1000))
+            arg = (GLib.Variant("(s)", (A2DP_SINK_UUID,)) if HAVE_GI else (A2DP_SINK_UUID,))
+            bz.call_loop(dp, IF_DEVICE, "ConnectProfile", arg, int(first * 1000))
         except ClassicError:
             pass
         if not bz.get(dp, IF_DEVICE, "Connected"):
@@ -1280,11 +1337,12 @@ def act_avrcp_player(a, bz):
 
 
 def act_avrcp_volume(a, bz):
-    """AVRCP absolute-volume test: sends SetAbsoluteVolume steps to the DUT via
-    BlueZ and checks BlueZ accepts each one and reports it back. NOTE: BlueZ
-    updates its own Volume property when the command is sent, so this proves the
-    command path (no error, value stuck), NOT that the DUT's amplifier changed -
-    confirm audibly on the DUT."""
+    """AVRCP absolute-volume test (AVRCP/TG/VLH/BV-02-C, AVRCP v1.6.3 sections 6.13.2 and 6.13.3). BlueZ sends
+    SetAbsoluteVolume when the transport's Volume is set; the verdict is taken from the HCI trace: the earbud's own
+    response (ACCEPTED, 1 parameter, top bit clear) and the volume it says it actually set, and no Volume Change
+    notification completed because of our command. BlueZ's stored value is not used."""
+    import avrcp_checks
+    import conf_trace as tr
     addr = norm_addr(a.addr)
     tp, p = bz.transport(addr)
     if not tp:
@@ -1296,38 +1354,64 @@ def act_avrcp_volume(a, bz):
     for s in steps:
         if not 0 <= s <= 127:
             die("volume steps must be 0-127 (AVRCP absolute volume range)")
-    events = []
-
-    def on_sig(kind, path, i, changed):
-        if kind == "props" and path == tp and "Volume" in changed:
-            events.append((time.time(), changed["Volume"]))
-    bz.subscribe(on_sig)
+    try:
+        mon = tr.MonitorRecorder(bz.hci).open()
+    except OSError as e:
+        die("cannot record the HCI trace (needed for the verdict): %s" % e)
+    mon.start()
+    rec = Recorder("avrcp-volume", addr, bz.hci)
     results = []
     original = p.get("Volume")
-    for s in steps:
-        events.clear()
-        t0 = time.time()
-        bz.set(tp, IF_TRANSPORT, "Volume", GLib.Variant("q", s))
-        pump(0.05)
-        got = None
-        while time.time() - t0 < a.timeout and not STOP.is_set():
-            readback = bz.get(tp, IF_TRANSPORT, "Volume")
-            if readback == s or any(v == s for _, v in events):
-                got = readback if readback is not None else s
-                break
-            pump(0.1)
-        ms = round((time.time() - t0) * 1000)
-        ok = got is not None
-        results.append({"set": s, "readback": bz.get(tp, IF_TRANSPORT, "Volume"), "ok": ok, "ms": ms})
-        say("+" if ok else "x", "volume %3d -> %s (%d ms)" % (s, "sent, accepted by BlueZ" if ok else "NOT accepted", ms))
-    if original is not None:
+    try:
+        time.sleep(0.3)
+        for s in steps:
+            t0 = time.time()
+            bz.set(tp, IF_TRANSPORT, "Volume", GLib.Variant("q", s))
+            got_t = None
+            while time.time() - t0 < a.timeout and not STOP.is_set():
+                pump(0.1)
+                msgs = mon.decode(since=t0).avrcp
+                if any(m.get("from") == "dut" and m.get("pdu") == 0x50 and m["cr"] == "response" for m in msgs):
+                    got_t = time.time()
+                    break
+            pump(a.settle)                      # window for a (forbidden) Volume Change notification to show up
+            t1 = time.time()
+            r = avrcp_checks.set_volume_step(mon.decode(since=t0).avrcp, s, t0, t1)
+            r["bluez_readback"] = bz.get(tp, IF_TRANSPORT, "Volume")
+            results.append(r)
+            rec.event("set_volume", **{k: v for k, v in r.items() if k != "problems"})
+            if r["verdict"] == "not_sent":
+                say("!", "volume %3d: %s" % (s, r["reason"]))
+            elif r["verdict"] == "pass":
+                say("+", "volume %3d: earbud answered %s, actually set %s (%s ms)%s" % (
+                    s, r.get("response"), r.get("actually_set"), r.get("response_ms"),
+                    "; " + r["note"] if r.get("note") else ""))
+            else:
+                say("x", "volume %3d: %s" % (s, "; ".join(r["problems"])))
+    finally:
+        if original is not None:
+            try:
+                bz.set(tp, IF_TRANSPORT, "Volume", GLib.Variant("q", original))
+                pump(0.5)
+            except ClassicError:
+                pass
+        mon.stop()
+    verdict_ = avrcp_checks.overall(results)
+    summary = {"test": "avrcp-volume", "addr": addr, "hci": bz.hci, "dut": device_identity(bz, addr), "radio": radio_identity(bz),
+               "test_case": avrcp_checks.VLH_BV_02,
+               "verdict": verdict_, "pass": verdict_ == "pass", "steps": results,
+               "trace": mon.integrity(), "restored_volume": original,
+               "fail_reasons": [("%d: " % r["requested"]) + "; ".join(r.get("problems") or [r.get("reason", "")])
+                                for r in results if r["verdict"] != "pass"]}
+    rec.save(summary)
+    if summary.get("saved_as"):
         try:
-            bz.set(tp, IF_TRANSPORT, "Volume", GLib.Variant("q", original))
-        except ClassicError:
-            pass
-    passed = all(r["ok"] for r in results)
-    say("+" if passed else "x", "AVRCP absolute volume: %s (command path only; confirm the level change on the DUT)" % ("PASS" if passed else "FAIL"))
-    return {"ok": True, "test": "avrcp-volume", "pass": passed, "steps": results}
+            mon.save(summary["saved_as"] + ".btsnoop")
+            summary["trace_file"] = summary["saved_as"] + ".btsnoop"
+        except OSError as e:
+            summary["trace_file_error"] = str(e)
+    say("+" if verdict_ == "pass" else "x", "AVRCP absolute volume (%s): %s" % (avrcp_checks.VLH_BV_02, verdict_.upper().replace("_", " ")))
+    return {"ok": True, **summary}
 
 
 # ============================================================ interrogate (GATT + SDP)
@@ -1654,6 +1738,10 @@ class Recorder:
             os.makedirs(d, exist_ok=True)
             durable.sweep_temp_files(d)
             base = os.path.join(d, "%s_%s_%s" % (self.stamp, self.kind, self.addr.replace(":", "")))
+            n = 2
+            while os.path.exists(base + ".json"):           # two results in the same second (a run of a series that failed fast)
+                base = os.path.join(d, "%s-%d_%s_%s" % (self.stamp, n, self.kind, self.addr.replace(":", "")))
+                n += 1
             csv_bytes = None
             if self.samples:
                 buf = io.StringIO()
@@ -1673,6 +1761,7 @@ class Recorder:
             })
             doc = {"schema": RESULT_SCHEMA, "tool": {"name": "BluForge", "version": __version__},
                    "summary": summary, "events": self.events, "samples": self.samples}
+            doc.update(getattr(self, "extra", None) or {})          # a test series also stores every run's data
             body = json.dumps(doc, indent=1, default=str).encode("utf-8")
             if csv_bytes is not None:
                 durable.atomic_write_bytes(base + ".csv", csv_bytes)
@@ -1692,11 +1781,11 @@ def stats(vals):
             "p95": v[min(len(v) - 1, int(0.95 * len(v)))], "n": len(v)}
 
 
-def verdict(rec, summary, failures):
+def verdict(rec, summary, failures, emit_as="summary"):
     summary["pass"] = not failures
     summary["fail_reasons"] = failures
     rec.save(summary)                       # first, so summary["saved_as"] exists when it is emitted
-    emit(m="summary", **summary)
+    emit(m=emit_as, **summary)
     if failures:
         say("x", "RESULT: FAIL - " + "; ".join(failures))
     else:
@@ -1800,6 +1889,8 @@ def job_a2dp(a, bz):
         die("%s is not paired on hci%d - pair it first" % (addr, bz.hci))
 
     rec = Recorder("load" if load else "a2dp", addr, bz.hci)
+    radio = radio_identity(bz)
+    dut = None
     state = {"connected": bool(bz.get(dp, IF_DEVICE, "Connected")), "tstate": None, "volume": None,
              "disconnects": 0, "keys": {}, "vol_changes": 0, "state_changes": 0}
     reconnects = []
@@ -1848,7 +1939,7 @@ def job_a2dp(a, bz):
                 rec.event("volume", value=changed["Volume"])
         elif kind == "removed" and path.startswith(dp) and "/fd" in path:
             rec.event("transport_removed")
-    bz.subscribe(on_sig)
+    sub_ids = bz.subscribe(on_sig)
 
     def on_key(k):
         state["keys"][k] = state["keys"].get(k, 0) + 1
@@ -1907,10 +1998,6 @@ def job_a2dp(a, bz):
         sink = wait_for(lambda: au.sink_for(addr), 20)
         if not sink:
             die("A2DP sink node did not appear within 20 s of selecting %s" % prof)
-        if au.backend == "pulse" and not load:
-            die("the A2DP test counts audio underruns with PipeWire, but this unit's Bluetooth audio is handled by "
-                "PulseAudio, which cannot report them. Use the realistic-interference stream (load) here, or "
-                "switch the unit to PipeWire for A2DP tests.")
         tp = wait_for(lambda: transport_info(bz, addr), 10)
         info.update({"profile": prof, "sink": sink["name"], "ready_ms": round((time.time() - t0) * 1000),
                      "transport": tp})
@@ -1961,6 +2048,8 @@ def job_a2dp(a, bz):
 
     try:
         info = bring_up()
+        first_info = dict(info)            # connection and setup of the run (a later reconnect does not replace them)
+        state["connected"] = bool(bz.get(dp, IF_DEVICE, "Connected"))   # the run may have started disconnected (a test series)
         if internal and au.backend == "pulse":
             # the loopback appears a moment after the link comes up; wait for it so nothing streams before it is parked
             for _ in range(12):
@@ -1968,6 +2057,10 @@ def job_a2dp(a, bz):
                     break
                 pump(0.5)
         tp = info["transport"] or {}
+        dut = device_identity(bz, addr)
+        if au.backend == "pulse" and not load:
+            say("!", "this unit's Bluetooth audio runs on PulseAudio, which cannot report audio underruns: the underrun check is "
+                     "skipped and the result says \"not measured\" (it is not counted as a pass)")
         say("+", "A2DP ready: sink=%s codec=%s%s" % (info["sink"], tp.get("codec", "?"),
             (" %s kbit/s max" % tp["sbc"]["bitrate_kbps_max"]) if tp.get("sbc", {}).get("bitrate_kbps_max") else ""))
         state["tstate"] = tp.get("state")
@@ -1986,13 +2079,15 @@ def job_a2dp(a, bz):
                 pcm, rate, ch = read_wav(path)
                 if not pcm:
                     die("WAV file is empty")
+                pcm = scale_pcm(pcm, level_factor(getattr(a, "level", 100)))
         else:
             say("*", "generating %s test signal" % a.source)
             pcm, rate, ch = gen_pcm(a.source), 48000, 2
+            pcm = scale_pcm(pcm, level_factor(getattr(a, "level", 100)))
 
         def make_streamer(sink):
             if media is not None and use_ffmpeg:
-                return FfmpegStreamer(au, sink, a.source[5:], a.latency, node_name)
+                return FfmpegStreamer(au, sink, a.source[5:], a.latency, node_name, getattr(a, "level", 100))
             return Streamer(au, sink, pcm, rate, ch, a.latency, node_name)
         streamer = make_streamer(info["sink"])
         streamer.start()
@@ -2143,6 +2238,7 @@ def job_a2dp(a, bz):
         delay_rep = meter.delay_report(sorted(seen_handles) or None) if meter else None
         activity = meter.activity_report() if meter else None
         stream_control = meter.avdtp_report(sorted(seen_handles) or None) if meter else None
+        stream_start = meter.start_report(sorted(seen_handles) or None) if meter else None
         if meter:
             meter.close()
         pulse_resumes = None
@@ -2169,6 +2265,7 @@ def job_a2dp(a, bz):
         if internal:
             time.sleep(1.0)
             au.pa_drain_cleanup()
+        bz.unsubscribe(sub_ids)
 
     dur = round(time.time() - rec.t0, 1)
     denom = total_s
@@ -2179,7 +2276,10 @@ def job_a2dp(a, bz):
     summary = {
         "test": "load" if load else "a2dp", "addr": addr, "hci": bz.hci, "duration_s": dur, "source": a.source, "media": media,
         "codec": tp.get("codec"), "codec_detail": tp.get("sbc") or tp.get("config_hex"),
-        "profile": info.get("profile"), "setup_ms": info.get("ready_ms"),
+        "profile": info.get("profile"), "setup_ms": first_info.get("ready_ms"), "connect_ms": first_info.get("connect_ms"),
+        "stream_start": stream_start,
+        "dut_firmware": getattr(a, "dut_firmware", None), "distance_m": getattr(a, "distance_m", None),
+        "setup_note": getattr(a, "setup_note", None),
         "active_pct": active_pct, "transport_state_changes": state["state_changes"],
         "disconnects": state["disconnects"], "reconnect_ms": reconnects, "stream_restarts": stream_restarts,
         "xruns": xr.err, "xrun_seen": xr.seen, "xruns_measured": au.backend != "pulse",
@@ -2204,6 +2304,8 @@ def job_a2dp(a, bz):
                  "channels_max": max(x["channels"] for x in afh_seen),
                  "last_map_hex": afh_seen[-1]["map_hex"], "last_unused": afh_seen[-1]["unused"]} if afh_seen else None),
         "role": "interference source" if load else "test",
+        "dut": dut, "radio": radio, "requested_duration_s": a.duration, "interval_s": a.interval,
+        "not_measured": [] if au.backend != "pulse" else ["xruns"],
         "thresholds": {
             "min_active_pct": a.min_active_pct, "max_xruns": a.max_xruns,
             "max_disconnects": a.max_disconnects, "min_rssi": a.min_rssi,
@@ -2231,7 +2333,7 @@ def job_a2dp(a, bz):
                           "transport active only %.1f%% of the time (< %.1f%%)") % (effective_pct, a.min_active_pct))
                         + remote_suspend_text(stream_control))
     if not load:
-        if xr.err > a.max_xruns:
+        if au.backend != "pulse" and xr.err > a.max_xruns:        # PulseAudio cannot count them: skipped, and said so in the result
             failures.append("%d audio xruns/underruns (> %d)" % (xr.err, a.max_xruns))
         if state["disconnects"] > a.max_disconnects:
             failures.append("%d disconnect(s) (> %d)" % (state["disconnects"], a.max_disconnects))
@@ -2241,6 +2343,111 @@ def job_a2dp(a, bz):
                                        getattr(a, "max_jitter_ms", None)))
     if not ss:
         failures.append("no samples collected")
+    collect = getattr(a, "collect", None)
+    rc = verdict(rec, summary, failures, emit_as="run_summary" if collect is not None else "summary")
+    if collect is not None:                 # one run of a series: hand the series what it needs
+        collect.append({"summary": summary, "samples": rec.samples})
+    return rc
+
+
+# ============================================================ A2DP test series (the customer-facing KPIs)
+SERIES_GAP_S = 3.0          # pause after disconnecting, before the next run connects
+
+
+def _file_sha256(path):
+    try:
+        with open(path, "rb") as f:
+            return durable.sha256_hex(f.read())
+    except OSError:
+        return None
+
+
+def _series_row(r):
+    row = {k: r.get(k) for k in ("index", "file", "json_sha256", "error")}
+    if r.get("kpis"):
+        row.update({"pass": r["summary"].get("pass"), "kpis": r["kpis"]})
+    return row
+
+
+def job_a2dp_series(a, bz):
+    """The A2DP test as a customer gets it: `--runs` runs of the same test, each starting from a disconnected device so the
+    connection, the setup and the stream start are measured every time. Each run is saved as an ordinary A2DP result; the series
+    is saved as one more file holding every run's data, the KPIs of each run (a2dp_kpis) and their median and spread."""
+    import a2dp_kpis
+    addr = norm_addr(a.addr)
+    dp = bz.dev_path(addr)
+    n = a.runs
+    rec = Recorder("a2dpseries", addr, bz.hci)
+    say("+", "A2DP test: %d run(s) of %s each on %s; every run starts from a disconnected device" % (
+        n, ("%d s" % a.duration) if a.duration else "until stopped", addr))
+    rec.event("series_start", runs=n, duration_s=a.duration)
+    runs = []
+    for i in range(1, n + 1):
+        if STOP.is_set():
+            break
+        try:
+            if bz.get(dp, IF_DEVICE, "Connected"):
+                bz.call(dp, IF_DEVICE, "Disconnect", None, 15000)
+                wait_for(lambda: not bz.get(dp, IF_DEVICE, "Connected"), 10)
+        except ClassicError:
+            pass
+        pump(SERIES_GAP_S)
+        if STOP.is_set():
+            break
+        say("+", "---- run %d of %d ----" % (i, n))
+        emit(m="series_run", run=i, of=n)
+        sub = argparse.Namespace(**vars(a))
+        sub.runs, sub.collect, sub.disconnect_after, sub.reconnect = None, [], False, False
+        entry = {"index": i}
+        try:
+            job_a2dp(sub, bz)
+        except ClassicError as e:
+            entry["error"] = str(e)
+            say("x", "run %d could not be completed: %s" % (i, e))
+            rec.event("run_failed", run=i, error=str(e))
+        if sub.collect:
+            got = sub.collect[0]
+            S = got["summary"]
+            base = S.get("saved_as")
+            entry.update({"file": (os.path.basename(base) + ".json") if base else None,
+                          "json_sha256": _file_sha256(base + ".json") if base else None,
+                          "summary": S, "samples": got["samples"],
+                          "kpis": a2dp_kpis.run_kpis(S, got["samples"])})
+            rec.event("run_done", run=i, passed=S.get("pass"), file=entry["file"])
+        runs.append(entry)
+    if a.disconnect_after:
+        try:
+            bz.call(dp, IF_DEVICE, "Disconnect", None, 15000)
+        except ClassicError:
+            pass
+
+    done = [r for r in runs if r.get("kpis")]
+    agg = a2dp_kpis.aggregate([r["kpis"] for r in done])
+    first = done[0]["summary"] if done else {}
+    failures = []
+    if len(runs) < n:
+        failures.append("stopped after %d of %d run(s)" % (len(runs), n))
+    for r in runs:
+        if r.get("error"):
+            failures.append("run %d could not be completed: %s" % (r["index"], r["error"]))
+        elif r.get("summary") and r["summary"].get("pass") is False:
+            failures.append("run %d failed: %s" % (r["index"], "; ".join(r["summary"].get("fail_reasons") or ["no reason recorded"])))
+    if not done:
+        failures.append("no run produced a result")
+    codecs = sorted({str(r["kpis"]["codec"]) for r in done})
+    summary = {
+        "test": "a2dp_series", "addr": addr, "hci": bz.hci, "runs_requested": n, "runs_done": len(done),
+        "run_duration_s": a.duration, "kpi_version": a2dp_kpis.KPI_VERSION,
+        "dut": first.get("dut"), "radio": first.get("radio"), "sound_server": first.get("sound_server"),
+        "codecs": codecs, "source": a.source,
+        "dut_firmware": getattr(a, "dut_firmware", None), "distance_m": getattr(a, "distance_m", None),
+        "setup_note": getattr(a, "setup_note", None),
+        "thresholds": first.get("thresholds"),
+        "runs": [_series_row(r) for r in runs],
+        "kpis": agg,
+        "duration_s": round(time.time() - rec.t0, 1),
+    }
+    rec.extra = {"runs": [{"index": r["index"], "summary": r.get("summary"), "samples": r.get("samples")} for r in runs if r.get("summary")]}
     return verdict(rec, summary, failures)
 
 
@@ -2469,11 +2676,25 @@ def job_traffic(a, bz):
 
 # ============================================================ AVRCP button watch
 def job_avrcp_watch(a, bz):
+    """Watch the earbud's AVRCP output: button presses (PASS THROUGH) and volume changes. The verdicts come from the
+    HCI trace (AVRCP/CT/PTH/BV-01-C press+release within 2 s, AVRCP/CT/PTT/BV-01-C/-02-C every declared key,
+    AVRCP/TG/VLH/BV-04-C volume notifications); the BlueZ input device is shown live but does not decide."""
+    import avrcp_checks
+    import conf_trace as tr
+    import operator_io
     addr = norm_addr(a.addr)
     dp = bz.dev_path(addr)
     if not bz.exists(dp) or not bz.get(dp, IF_DEVICE, "Connected"):
         die("%s is not connected on hci%d - connect it first" % (addr, bz.hci))
     expect = [x.strip().upper() for x in a.expect.split(",") if x.strip()]
+    claimed = [avrcp_checks.norm_key(k) for k in expect]
+    try:
+        mon = tr.MonitorRecorder(bz.hci).open()
+        mon.start()
+    except OSError as e:
+        mon = None
+        say("!", "no HCI trace (%s): the SIG verdicts cannot be given, only the live key count" % e)
+    op = operator_io.Operator(getattr(a, "operator", "none") == "gui", emit)
     rec = Recorder("avrcp-watch", addr, bz.hci)
     keys, vols = {}, []
     tinfo = transport_info(bz, addr)
@@ -2514,25 +2735,65 @@ def job_avrcp_watch(a, bz):
         return k in keys
     say("*", "watching AVRCP from %s - press the DUT's buttons%s" % (
         addr, (" (expecting: %s)" % ", ".join(expect)) if expect else ""))
+    keys_text = ", ".join(k.replace("_", " ").lower() for k in claimed if k != avrcp_checks.ABS_VOLUME)
+    done_pid = op.ask("Press each button on the earbud%s, one at a time, a short press each%s. Click done when finished." % (
+        (": " + keys_text) if keys_text else "",
+        "; also change the volume on the earbud" if avrcp_checks.ABS_VOLUME in claimed else ""),
+        ["done"], timeout=a.duration or 600)
+
+    def trace_has_all():
+        if mon is None or not claimed:
+            return False
+        got = avrcp_checks.evaluate_buttons(mon.decode(since=rec.t0).avrcp, claimed)
+        return all(t["verdict"] == "PASS" for t in got["test_cases"] if t["id"] != "AVRCP/CT/PTH/BV-01-C"
+                   and t["verdict"] != "NOT RUN")
     try:
         while not STOP.is_set():
             if a.duration and time.time() - rec.t0 >= a.duration:
                 break
             pump(0.5)
-            if expect and all(seen(k) for k in expect):
+            op.poll()
+            if op.enabled and op.answered(done_pid):
+                break
+            if expect and ((mon is not None and trace_has_all()) or (mon is None and all(seen(k) for k in expect))):
                 break
             if kw.dev is None and int(rec.rel()) == 5:
                 say("!", "no '(AVRCP)' input device for this DUT yet (it may not send passthrough keys)")
     finally:
         kw.stop()
+        op.cancel_all()
+        if mon is not None:
+            time.sleep(0.3)
+            mon.stop()
     missing = [k for k in expect if not seen(k)]
-    summary = {"test": "avrcp-watch", "addr": addr, "hci": bz.hci, "duration_s": round(time.time() - rec.t0, 1),
+    summary = {"test": "avrcp-watch", "addr": addr, "hci": bz.hci, "dut": device_identity(bz, addr), "radio": radio_identity(bz),
+               "duration_s": round(time.time() - rec.t0, 1),
                "keys": keys, "volume_changes": vols, "expected": expect, "missing": missing,
-               "key_device": kw.dev}
-    failures = ["never saw: %s" % ", ".join(missing)] if missing else []
-    if not keys and not vols and not expect:
-        failures.append("no AVRCP activity observed")
-    return verdict(rec, summary, failures)
+               "key_device": kw.dev, "operator": {"present": op.enabled, "prompts": op.log}}
+    failures = []
+    if mon is not None:
+        ev = avrcp_checks.evaluate_buttons(mon.decode().avrcp, claimed)
+        summary.update(presses=ev["presses"], keys_seen_on_air=ev["keys_seen"],
+                       volume_notifications=ev["volume_notifications"], test_cases=ev["test_cases"],
+                       trace=mon.integrity())
+        for tc in ev["test_cases"]:
+            say("+" if tc["verdict"] == "PASS" else "x" if tc["verdict"] == "FAIL" else "*",
+                "%s %s: %s - %s" % (tc["id"], tc["title"], tc["verdict"], tc["evidence"]))
+            if tc["verdict"] == "FAIL":
+                failures.append("%s: %s" % (tc["id"], tc["evidence"]))
+        if not ev["presses"] and not ev["volume_notifications"]:
+            failures.append("no AVRCP activity from the earbud in the trace")
+    else:
+        failures = ["never saw: %s" % ", ".join(missing)] if missing else []
+        if not keys and not vols and not expect:
+            failures.append("no AVRCP activity observed")
+    code = verdict(rec, summary, failures)
+    if mon is not None and summary.get("saved_as"):
+        try:
+            mon.save(summary["saved_as"] + ".btsnoop")
+        except OSError:
+            pass
+    return code
 
 
 # ============================================================ connect/disconnect cycling
@@ -2603,20 +2864,64 @@ def sdp_hfp_channel(hci, addr):
             m = re.search(r"RFCOMM[^\n]*\n\s*Channel:\s*(\d+)", block)
             if m:
                 return int(m.group(1))
+    if re.search(r"host is down|timed out|no route|connection refused|failed to connect", txt, re.I):
+        die("%s did not answer (%s). Make sure it is switched on, in range and not connected to a phone, "
+            "then try again." % (addr, txt.strip().splitlines()[-1]))
     die("%s advertises no Hands-Free (HFP HF) service over SDP - the DUT does not support HFP "
         "(or is not in range). SDP said: %s" % (addr, txt.strip().splitlines()[-1] if txt.strip() else "nothing"))
 
 
-def tone8k(seconds=2.0):
-    n = int(8000 * seconds)
-    return b"".join(struct.pack("<h", int(0.3 * 32767 * math.sin(2 * math.pi * 440 * i / 8000.0))) for i in range(n))
+def tone8k(seconds=2.0, level=100):
+    import hfp_audio
+    return hfp_audio.tone_pcm(8000, seconds, level)
+
+
+SOL_BLUETOOTH, BT_VOICE, BT_VOICE_TRANSPARENT = 274, 11, 0x0003
+HFP_CODEC_IDS = {"CVSD": 1, "mSBC": 2}
+
+
+def open_sco(local, addr, codec, timeout):
+    """Open the voice link. mSBC needs transparent air coding (the kernel then asks for T2/T1 eSCO settings);
+    CVSD uses the kernel's default. Returns (socket, set-up ms, MTU); raises OSError."""
+    sco = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_SCO)
+    try:
+        if codec == "mSBC":
+            sco.setsockopt(SOL_BLUETOOTH, BT_VOICE, struct.pack("H", BT_VOICE_TRANSPARENT))
+        sco.bind(local.encode())
+        sco.settimeout(timeout)
+        t = time.time()
+        sco.connect(addr.encode())
+        ms = round((time.time() - t) * 1000)
+    except OSError:
+        sco.close()
+        raise
+    try:
+        mtu = struct.unpack("H", sco.getsockopt(17, 1, 2))[0] or 48     # SOL_SCO / SCO_OPTIONS
+    except OSError:
+        mtu = 48
+    return sco, ms, mtu
+
+
+def hfp_stream_bytes(codec, level):
+    """The bytes sent on the voice link for one loop of the test tone (2 s)."""
+    import hfp_audio
+    if codec == "mSBC":
+        frames = hfp_audio.encode_msbc(hfp_audio.tone_pcm(16000, 2.0, level))
+        frames = frames[:len(frames) - len(frames) % 4]        # whole H2 sequence cycles, so the loop point stays valid
+        return hfp_audio.h2_stream(frames)
+    return tone8k(level=level)
 
 
 def job_hfp(a, bz):
-    """HFP test: RFCOMM service-level connection, optional simulated call and a
-    SCO audio link carrying a tone, with link metrics. CVSD air coding only
-    (no mSBC wide-band codec negotiation is offered to the DUT)."""
+    """HFP test, BluForge as the Audio Gateway (the phone), the DUT as the Hands-Free unit. Rules follow HFP v1.10 /
+    HFP.TS: service-level connection, codec negotiation (+BCS, section 4.11.3) when both sides support it, a simulated
+    incoming call with repeated RING (4.13), the voice link (CVSD or mSBC), and a record of the synchronous-link
+    parameters the controller asked for and got (HFP tables 6.11-6.14)."""
     import hfp_ag
+    import hfp_audio
+    import hfp_checks
+    import operator_io
+    import sco_watch
     addr = norm_addr(a.addr)
     ensure_powered(bz)
     ensure_device(bz, addr, a.scan)
@@ -2626,7 +2931,12 @@ def job_hfp(a, bz):
     local = bz.get(bz.adapter, IF_ADAPTER, "Address")
     rec = Recorder("hfp", addr, bz.hci)
     failures = []
+    op = operator_io.Operator(getattr(a, "operator", "none") == "gui", emit)
+    asked = {}
+    dut_hangup = False
+    ag_end_ok = None
     ch = a.channel or sdp_hfp_channel(bz.hci, addr)
+    sw = sco_watch.ScoWatch(bz.hci).start()
     say("*", "HFP: connecting RFCOMM channel %d on %s from hci%d" % (ch, addr, bz.hci))
     rf = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
     t0 = time.time()
@@ -2636,14 +2946,22 @@ def job_hfp(a, bz):
         rf.connect((addr, ch))
     except OSError as e:
         rf.close()
+        sw.stop()
         die("RFCOMM connect to %s ch %d failed: %s" % (addr, ch, e))
     rfcomm_ms = round((time.time() - t0) * 1000)
     rec.event("rfcomm_connected", ms=rfcomm_ms, channel=ch)
     ag = hfp_ag.AudioGateway(rf, log=lambda m: say("*", m) if a.verbose else None)
     sco = None
     sco_ms = None
+    codec = None
+    attempts = []
     tx_bytes = rx_bytes = 0
     mtu = 48
+    rate = hfp_audio.BYTES_PER_S["CVSD"]
+    meter = hfp_audio.RmsMeter()
+    rx_buf = bytearray()
+    rx_sizes = {}
+    chunk = None
     try:
         t1 = time.time()
         slc = ag.establish_slc(a.slc_timeout)
@@ -2651,14 +2969,26 @@ def job_hfp(a, bz):
         rec.event("slc", ok=slc, ms=slc_ms, hf_features=ag.hf_features, hf_codecs=ag.hf_codecs)
         if not slc:
             failures.append("service-level connection did not complete within %ds" % a.slc_timeout)
-        elif a.scenario != "slc":
+        else:
+            say("+", "service-level connection up in %d ms; earbud features: %s; codecs offered: %s" % (
+                slc_ms, ", ".join(hfp_ag.hf_feature_names(ag.hf_features)) or "none",
+                ", ".join(hfp_ag.CODEC_NAMES.get(c, str(c)) for c in ag.hf_codecs) if ag.bac_received else "none sent"))
+            end = time.time() + 1.0                 # let the HF finish its post-SLC commands (AT+CLIP=1, AT+VGS ...)
+            while time.time() < end:
+                ag.pump(0.1)
+        if slc and a.scenario != "slc":
             call_active = False
             if a.scenario == "call":
                 ag.ring(a.number)
                 say("*", "ringing the DUT (up to %ds for it to answer)" % a.ring_timeout)
+                asked["ringing"] = op.ask("The earbud should be ringing now (its own ring tone or voice prompt). "
+                                          "Is it ringing? Then answer the call on the earbud.",
+                                          ["ringing", "not ringing"], timeout=a.ring_timeout + 30)
                 end = time.time() + a.ring_timeout
                 while time.time() < end and not ag.answered and not ag.hung_up and not STOP.is_set():
                     ag.pump(0.2)
+                    ag.keep_ringing()
+                    op.poll()
                 if ag.answered:
                     say("+", "DUT answered")
                     rec.event("answered")
@@ -2666,70 +2996,131 @@ def job_hfp(a, bz):
                     say("!", "no answer from the DUT - activating the call from the AG side")
                     ag.activate_call()
                 call_active = True
-            t2 = time.time()
-            sco = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_SCO)
-            try:
-                sco.bind(local.encode())
-                sco.settimeout(a.connect_timeout)
-                sco.connect(addr.encode())
-                sco_ms = round((time.time() - t2) * 1000)
+            neg = ag.codec_negotiation()
+            wide = neg and hfp_ag.CODEC_MSBC in ag.hf_codecs
+            if a.codec == "msbc" and not wide:
+                failures.append("mSBC was asked for but the earbud did not offer it (codec negotiation %s, codecs %s)" % (
+                    "on" if neg else "off", ag.hf_codecs if ag.bac_received else "not sent"))
+            plan = (["mSBC"] if wide and a.codec in ("auto", "msbc") else []) + (["CVSD"] if a.codec != "msbc" or not wide else [])
+            if a.codec == "msbc" and wide:
+                plan.append("CVSD")         # HFP 4.11.3: CVSD shall be tried before the AG gives up
+            for c in plan:
+                att = {"codec": c}
+                attempts.append(att)
+                if neg:
+                    att["bcs"] = ag.codec_connection(HFP_CODEC_IDS[c], a.bcs_timeout)
+                    if att["bcs"] != "ok":
+                        say("!", "codec connection for %s: %s" % (c, att["bcs"]))
+                        continue
+                t2 = time.time()
                 try:
-                    mtu = struct.unpack("H", sco.getsockopt(17, 1, 2))[0] or 48     # SOL_SCO / SCO_OPTIONS
-                except OSError:
-                    pass
-                rec.event("sco_up", ms=sco_ms, mtu=mtu)
-                say("+", "SCO audio link up in %d ms (MTU %d)" % (sco_ms, mtu))
-            except OSError as e:
-                failures.append("SCO audio link failed: %s" % e)
-                sco.close()
-                sco = None
+                    sco, sco_ms, mtu = open_sco(local, addr, c, a.connect_timeout)
+                except OSError as e:
+                    att["sco"] = "failed: %s" % e
+                    att["ms"] = round((time.time() - t2) * 1000)
+                    say("!", "%s voice link failed: %s" % (c, e))
+                    continue
+                att["sco"] = "up"
+                codec = c
+                rec.event("sco_up", ms=sco_ms, mtu=mtu, codec=c)
+                say("+", "%s voice link up in %d ms (MTU %d)" % (c, sco_ms, mtu))
+                break
+            if sco is None:
+                failures.append("voice link could not be set up: %s" % "; ".join(
+                    "%s %s" % (x["codec"], x.get("sco") or ("codec connection " + str(x.get("bcs")))) for x in attempts))
+            elif a.codec == "msbc" and codec != "mSBC":
+                failures.append("mSBC was asked for but the voice link fell back to %s" % codec)
             if sco:
-                sco.setblocking(False)
-                pcm = tone8k()
-                pos = 0
-                period = mtu / 16000.0                      # 8 kHz * 16 bit = 16000 B/s
-                nxt = time.time()
-                t_run0 = last = time.time()
-                prev = (0, 0)
-                while not STOP.is_set() and (not a.duration or time.time() - t_run0 < a.duration):
-                    now = time.time()
-                    if now >= nxt:
-                        frame = pcm[pos:pos + mtu]
-                        pos = (pos + mtu) % (len(pcm) - mtu)
+                try:
+                    stream = hfp_stream_bytes(codec, getattr(a, "level", 100))
+                except RuntimeError as e:
+                    failures.append(str(e))
+                    stream = None
+                if stream:
+                    asked["tone"] = op.ask("Do you hear a quiet, steady tone in the earbud (audio level %d %%)?" % getattr(a, "level", 100),
+                                           ["yes", "no"], timeout=(a.duration or 60) + 30)
+                    rate = hfp_audio.BYTES_PER_S[codec]
+                    loop = stream + stream
+                    sco.setblocking(False)
+                    pos = 0
+                    # Write in the packet size the link delivers (as PipeWire does: write size = read size). Writing the
+                    # socket MTU (96) instead made the earbud play nothing (9 Dec 2026, HTWS006, both codecs).
+                    # mSBC: one H2 frame (60 bytes); CVSD: 48 until the first received packet shows the real size.
+                    chunk = hfp_audio.H2_FRAME if codec == "mSBC" else min(48, mtu)
+                    period = chunk / float(rate)
+                    nxt = time.time()
+                    t_run0 = last = time.time()
+                    prev = (0, 0)
+                    while not STOP.is_set() and (not a.duration or time.time() - t_run0 < a.duration):
+                        now = time.time()
+                        if now >= nxt:
+                            try:
+                                tx_bytes += sco.send(loop[pos:pos + chunk])
+                            except BlockingIOError:
+                                pass
+                            except OSError as e:
+                                failures.append("voice link write failed: %s" % e)
+                                break
+                            pos = (pos + chunk) % len(stream)
+                            nxt += period
                         try:
-                            tx_bytes += sco.send(frame)
+                            got = sco.recv(1024)
+                            rx_bytes += len(got)
+                            rx_sizes[len(got)] = rx_sizes.get(len(got), 0) + 1
+                            if codec == "CVSD" and 0 < len(got) <= mtu and len(got) % 2 == 0 and len(got) != chunk:
+                                chunk = len(got)
+                                period = chunk / float(rate)
+                            if codec == "CVSD":
+                                meter.add(got)
+                            elif len(rx_buf) < 4 << 20:
+                                rx_buf += got
                         except BlockingIOError:
                             pass
                         except OSError as e:
-                            failures.append("SCO write failed: %s" % e)
+                            failures.append("voice link read failed: %s" % e)
                             break
-                        nxt += period
-                    try:
-                        rx_bytes += len(sco.recv(512))
-                    except BlockingIOError:
-                        pass
-                    except OSError as e:
-                        failures.append("SCO read failed: %s" % e)
-                        break
-                    try:
-                        ag.pump(0.001)
-                    except hfp_ag.HfpError as e:
-                        failures.append("RFCOMM control link lost: %s" % e)
-                        rec.event("disconnect")
-                        break
-                    if ag.hung_up:
-                        rec.event("dut_hangup")
-                        break
-                    if now - last >= a.interval:
-                        dt = now - last
-                        last = now
-                        ls = link_stats(bz.hci, addr)
-                        rec.sample(sco_tx_Bps=round((tx_bytes - prev[0]) / dt), sco_rx_Bps=round((rx_bytes - prev[1]) / dt),
-                                   rssi=ls["rssi"], lq=ls["lq"], tx_power=ls["tx_power"])
-                        prev = (tx_bytes, rx_bytes)
-                    time.sleep(0.0005)
-            if call_active:
+                        try:
+                            ag.pump(0.001)
+                        except hfp_ag.HfpError as e:
+                            failures.append("RFCOMM control link lost: %s" % e)
+                            rec.event("disconnect")
+                            break
+                        if ag.hung_up:
+                            rec.event("dut_hangup")
+                            dut_hangup = True
+                            break
+                        op.poll()
+                        if now - last >= a.interval:
+                            dt = now - last
+                            last = now
+                            ls = link_stats(bz.hci, addr)
+                            rec.sample(sco_tx_Bps=round((tx_bytes - prev[0]) / dt), sco_rx_Bps=round((rx_bytes - prev[1]) / dt),
+                                       rssi=ls["rssi"], lq=ls["lq"], tx_power=ls["tx_power"])
+                            prev = (tx_bytes, rx_bytes)
+                        time.sleep(0.0005)
+            if op.enabled and asked.get("tone") and not op.answered(asked["tone"]):
+                say("*", "waiting for the operator's answer about the tone")
+                op.wait(asked["tone"], service=lambda: ag.pump(0.1))
+            if call_active and not ag.hung_up and op.enabled:
+                pid = asked["end"] = op.ask("Now end the call on the earbud (press its call button).", ["done", "cannot"], timeout=30)
+                while not ag.hung_up and not op.answered(pid) and not STOP.is_set():
+                    ag.pump(0.1)
+                    op.poll()
+                end = time.time() + 3.0                     # an AT+CHUP right after the operator clicked "done"
+                while op.answer(pid) == "done" and not ag.hung_up and time.time() < end:
+                    ag.pump(0.1)
+                if ag.hung_up:
+                    dut_hangup = True
+                    rec.event("dut_hangup")
+            if call_active and not ag.hung_up:
                 ag.end_call()
+                try:
+                    end = time.time() + 1.0
+                    while time.time() < end:
+                        ag.pump(0.1)
+                    ag_end_ok = True
+                except hfp_ag.HfpError:
+                    ag_end_ok = False
     except hfp_ag.HfpError as e:
         failures.append(str(e))
     except Exception as e:
@@ -2744,31 +3135,87 @@ def job_hfp(a, bz):
                     sk.close()
             except OSError:
                 pass
+        time.sleep(0.3)                      # let the disconnection events reach the watcher
+        sw.stop()
+        op.cancel_all()
     dur = round(time.time() - rec.t0, 1)
     ss = rec.samples
-    summary = {"test": "hfp", "addr": addr, "hci": bz.hci, "duration_s": dur, "scenario": a.scenario,
+    link = sw.summary()
+    req = link.get("requested") or {}
+    res = link.get("result") or {}
+    summary = {"test": "hfp", "addr": addr, "hci": bz.hci, "dut": device_identity(bz, addr), "radio": radio_identity(bz),
+               "duration_s": dur, "scenario": a.scenario,
                "rfcomm_channel": ch, "rfcomm_ms": rfcomm_ms, "slc_ok": ag.slc,
-               "hf_features": ag.hf_features, "hf_codecs": ag.hf_codecs, "codec": "CVSD",
-               "dut_answered": ag.answered, "sco_ms": sco_ms, "sco_mtu": mtu,
-               "sco_tx_bytes": tx_bytes, "sco_rx_bytes": rx_bytes,
-               "speaker_gain": ag.speaker, "mic_gain": ag.mic, "protocol_timeline": ag.events[-40:],
+               "hf_features": ag.hf_features, "hf_feature_names": hfp_ag.hf_feature_names(ag.hf_features),
+               "ag_features": ag.features, "hf_codecs": ag.hf_codecs if ag.bac_received else None,
+               "codec_negotiation": ag.codec_negotiation(), "codec_requested": a.codec,
+               "codec": codec, "codec_attempts": attempts, "dut_answered": ag.answered, "hf_requested_codec_connection": ag.hf_bcc,
+               "sco_ms": sco_ms, "sco_mtu": mtu, "sco_bytes_per_s": rate,
+               "sco_tx_bytes": tx_bytes, "sco_rx_bytes": rx_bytes, "sco_rx_packet_sizes": rx_sizes,
+               "sco_write_size": chunk if sco_ms is not None else None,
+               "voice_link_settings_requested": req.get("settings"), "voice_link_request": req or None,
+               "voice_link_result": res or None, "voice_link_monitor_error": link.get("error"),
+               "speaker_gain": ag.speaker, "mic_gain": ag.mic, "protocol_timeline": ag.events[-60:],
                "rssi": stats([x.get("rssi") for x in ss]), "link_quality": stats([x.get("lq") for x in ss])}
+    if codec == "CVSD":
+        summary["mic_rms_dbfs"] = meter.dbfs()
+    elif codec == "mSBC":
+        good, junk = hfp_audio.parse_h2(bytes(rx_buf))
+        summary["mic_msbc_frames_ok"] = good
+        summary["mic_msbc_bytes_outside_frames"] = junk
     if a.scenario != "slc" and ag.slc and sco_ms is not None:
         run_s = max((ss[-1]["t"] - ss[0]["t"]) if len(ss) > 1 else 0, 0.001)
-        expect = 16000 * (a.duration or run_s)
+        expect = rate * (a.duration or run_s)
         summary["sco_tx_pct_of_expected"] = round(100.0 * tx_bytes / expect, 1) if expect else None
         if summary["sco_tx_pct_of_expected"] is not None and a.duration and summary["sco_tx_pct_of_expected"] < 90:
-            failures.append("SCO sent only %.0f%% of the expected audio" % summary["sco_tx_pct_of_expected"])
+            failures.append("voice link carried only %.0f%% of the expected audio" % summary["sco_tx_pct_of_expected"])
         if rx_bytes == 0:
-            failures.append("no microphone audio received from the DUT over SCO")
+            failures.append("no microphone audio received from the DUT over the voice link")
+        elif codec == "mSBC" and not summary.get("mic_msbc_frames_ok"):
+            failures.append("microphone data from the DUT contained no valid mSBC frames")
+    summary["dut_hangup"] = dut_hangup
+    summary["call_ended_by_ag_ok"] = ag_end_ok
+    summary["operator"] = {"present": op.enabled, "prompts": op.log}
+    opans = {"present": op.enabled}
+    opans.update({k: op.answer(v) for k, v in asked.items()})
+    summary["test_cases"] = hfp_checks.evaluate(summary, opans)
+    for tc in summary["test_cases"]:
+        say("+" if tc["verdict"] == "PASS" else "x" if tc["verdict"] == "FAIL" else "*",
+            "%s %s: %s" % (tc["id"], tc["title"], tc["verdict"]))
+        if tc["verdict"] == "FAIL":
+            failures.append("%s: %s" % (tc["id"], tc["evidence"]))
     return verdict(rec, summary, failures)
 
 
-JOBS = {"a2dp": job_a2dp, "load": job_a2dp, "traffic": job_traffic, "avrcp-watch": job_avrcp_watch, "cycle": job_cycle,
-        "hfp": job_hfp}
+def job_conformance(a, bz):
+    import conf_station
+    return conf_station.job_conformance(a, bz)
+
+
+def job_a2dp_entry(a, bz):
+    """`a2dp` with --runs is the test series (the customer KPIs); without it, one run as before."""
+    return job_a2dp_series(a, bz) if getattr(a, "runs", None) else job_a2dp(a, bz)
+
+
+JOBS = {"a2dp": job_a2dp_entry, "load": job_a2dp, "traffic": job_traffic, "avrcp-watch": job_avrcp_watch, "cycle": job_cycle,
+        "hfp": job_hfp, "conformance": job_conformance}
 
 
 # ============================================================ CLI
+def _runs_arg(v):
+    n = int(v)
+    if not 1 <= n <= 10:
+        raise argparse.ArgumentTypeError("runs must be 1-10")
+    return n
+
+
+def _text_arg(v):
+    v = str(v).strip()
+    if len(v) > 120 or any(ord(c) < 32 for c in v):
+        raise argparse.ArgumentTypeError("at most 120 printable characters")
+    return v or None
+
+
 def build_parser():
     ap = argparse.ArgumentParser(description="Bluetooth Classic test engine (BlueZ + PipeWire)")
     ap.add_argument("--hci", type=int, default=None, help="controller index (hciN) to use")
@@ -2824,12 +3271,16 @@ def build_parser():
     q = addr_parser("avrcp-volume", "AVRCP absolute-volume test")
     q.add_argument("--steps", default="0,32,64,96,127,64")
     q.add_argument("--timeout", type=float, default=3.0)
+    q.add_argument("--settle", type=float, default=1.0,
+                   help="seconds to watch after each response for a Volume Change notification (spec 6.13.3)")
 
     q = addr_parser("a2dp", "A2DP source stream test with metrics")
     q.add_argument("-t", "--duration", type=int, default=60, help="seconds (0 = until stopped)")
     q.add_argument("--source", default="sweep", help="tone | sweep | noise | file:/path/to.wav")
     q.add_argument("--codec", default=None, help="force a codec profile (sbc, aac, ldac, aptx...)")
     q.add_argument("--latency", type=int, default=100, help="stream latency ms")
+    q.add_argument("--level", type=int, default=100, choices=range(1, 101), metavar="1-100",
+                   help="how loud the test audio is, in %% of the normal level (default 100; use 3 for a quiet test). Does not change the Bluetooth data rate")
     q.add_argument("--interval", type=float, default=1.0)
     q.add_argument("--reconnect", action="store_true", help="reconnect + resume if the DUT drops")
     q.add_argument("--disconnect-after", action="store_true")
@@ -2843,6 +3294,12 @@ def build_parser():
                    help="fail if the link delay of the media packets (99th percentile, host-observed) exceeds this; not judged by default")
     q.add_argument("--max-jitter-ms", type=float, default=None,
                    help="fail if the mean delay variation between consecutive media packets exceeds this; not judged by default")
+    q.add_argument("--runs", type=_runs_arg, default=None,
+                   help="run the test this many times (1-10), each from a disconnected device, and save the KPIs of every run "
+                        "with their median and spread (the customer report); without it: one run, as before")
+    q.add_argument("--dut-firmware", type=_text_arg, default=None, help="the device's firmware version, recorded in the result")
+    q.add_argument("--distance-m", type=float, default=None, help="distance between the device and the test radio, recorded")
+    q.add_argument("--setup-note", type=_text_arg, default=None, help="free text about the set-up, recorded in the result")
     q.set_defaults(load=False)
 
     q = addr_parser("load", "realistic Bluetooth Classic interference: stream A2DP audio to a real sink, unattended")
@@ -2870,7 +3327,10 @@ def build_parser():
 
     q = addr_parser("avrcp-watch", "observe DUT button presses / volume changes")
     q.add_argument("-t", "--duration", type=int, default=120)
-    q.add_argument("--expect", default="", help="comma list, e.g. PLAYPAUSE,NEXT,PREVIOUS,VOLUMEUP")
+    q.add_argument("--expect", default="", help="keys the earbud claims, comma list: PLAY,PAUSE,STOP,FORWARD,BACKWARD,"
+                   "FAST_FORWARD,REWIND,VOLUME_UP,VOLUME_DOWN,MUTE,ABSOLUTE_VOLUME (NEXT/PREVIOUS accepted)")
+    q.add_argument("--operator", choices=["none", "gui"], default="none",
+                   help="gui: prompt the person at the earbud through the web page")
 
     q = addr_parser("hfp", "HFP test: host = Audio Gateway, DUT = Hands-Free")
     q.add_argument("-t", "--duration", type=int, default=20, help="SCO audio seconds")
@@ -2884,6 +3344,12 @@ def build_parser():
     q.add_argument("--interval", type=float, default=1.0)
     q.add_argument("--scan", type=int, default=20)
     q.add_argument("--verbose", action="store_true", help="log every AT command")
+    q.add_argument("--level", type=int, default=100, choices=range(1, 101), metavar="1-100", help="tone level %% (100 = normal)")
+    q.add_argument("--codec", choices=["auto", "cvsd", "msbc"], default="auto",
+                   help="voice codec: auto = mSBC when the DUT offers it, else CVSD")
+    q.add_argument("--bcs-timeout", type=float, default=3.0, help="seconds to wait for AT+BCS after +BCS")
+    q.add_argument("--operator", choices=["none", "gui"], default="none",
+                   help="gui: ask the person at the earbud (ringing? tone heard? end the call) through the web page")
 
     q = addr_parser("cycle", "connect/disconnect reliability loop")
     q.add_argument("-n", "--count", type=int, default=10)
@@ -2892,6 +3358,9 @@ def build_parser():
     q.add_argument("--profile-timeout", type=int, default=15)
     q.add_argument("--min-success", type=float, default=100.0)
     q.add_argument("--scan", type=int, default=20)
+
+    import conf_station                       # A2DP Sink / AVDTP conformance runner (conf_*.py)
+    conf_station.add_parser(addr_parser)
     return ap
 
 
@@ -2924,4 +3393,7 @@ def main():
 
 
 if __name__ == "__main__":
+    # conf_station.py does `import bluforge_classic`: make that the module already running, not a second copy
+    # (a second copy would have its own STOP flag, so Stop in the GUI would not reach the conformance run)
+    sys.modules.setdefault("bluforge_classic", sys.modules[__name__])
     sys.exit(main())

@@ -2,7 +2,7 @@
 Version=1.0
 Encoding=UTF-8
 Name=BluForge
-Comment=BE200 BLE interference generator + advertisement lab (manual start/stop)
+Comment=BluForge Bluetooth test service: BLE interference and advertising, Classic tests, A2DP Sink conformance (manual start/stop)
 Exec=/usr/bin/xterm -T "BluForge" -e /home/lanforge/Desktop/BluForge/Blucode/desktop/start-and-open.sh
 Icon=/home/lanforge/Desktop/BluForge/Blucode/src/static/assets/favicon.ico
 Terminal=false

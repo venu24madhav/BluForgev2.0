@@ -55,6 +55,8 @@ AVDTP_SIGNALS = {1: "DISCOVER", 2: "GET_CAPABILITIES", 3: "SET_CONFIGURATION", 4
 AVDTP_TRACKED = (3, 5, 6, 7, 8, 9, 10, 13)
 AVDTP_KEEP = 200                                  # newest signalling events kept
 AVDTP_MAX_FRAME = 64                              # signalling frames are tiny; anything larger is not one
+STARTS_KEEP = 50                                  # host START commands timed per run (the first is the stream start, the rest restarts)
+START_ANSWER_S = 5.0                              # an answer later than this is not paired with the command (AVDTP's own timeout is shorter)
 LE_CONNECTION_COMPLETE = (0x01, 0x0A, 0x29)       # LE Meta subevents that end a pending LE connection attempt
 LE_ADV_REPORTS = (0x02, 0x0D)                     # LE Meta subevents carrying advertising reports
 FIFO_MAX = 4096
@@ -147,6 +149,9 @@ class AclMeter(threading.Thread):
         self.le_reports = 0         # LE advertising reports received (proof that an LE scan is running)
         self.first_ts = self.last_ts = None
         self.avdtp = deque(maxlen=AVDTP_KEEP)   # (ts, handle, sent by the host?, signal id, delay ms or None)
+        # Stream starts asked for by the host: one dict per AVDTP START command the host sent, filled in as the device answers
+        # and as the first audio packet after it is sent and acknowledged (see start_report()).
+        self.starts = []
 
     # ------------------------------------------------------------- lifecycle
     def open(self):
@@ -233,6 +238,8 @@ class AclMeter(threading.Thread):
         if len(h) < 2:
             return
         b0, sig = h[0], h[1] & 0x3F
+        if sig == 7 and (b0 & 0x0C) == 0:                                        # START, single packet: the start-time KPI
+            self._start_signal(is_tx, fr.h, b0 >> 4, b0 & 0x03, ts)
         if (b0 & 0x0F) != 0 or sig not in AVDTP_TRACKED or fr.total < 6:       # packet type single, message type command
             return
         delay = None
@@ -240,8 +247,34 @@ class AclMeter(threading.Thread):
             delay = ((h[3] << 8) | h[4]) / 10.0
         self.avdtp.append((ts, fr.h, is_tx, sig, delay))
 
+    def _start_signal(self, is_tx, h, label, msg_type, ts):
+        """An AVDTP START seen on handle `h`. The host's command opens a record; the device's answer with the same transaction
+        label (accept = message type 2, reject = 3) within START_ANSWER_S closes its first part. A START the device sends itself
+        is not timed: the start-time KPI is about how fast the device follows the host's request."""
+        if is_tx and msg_type == 0:
+            if len(self.starts) < STARTS_KEEP:
+                self.starts.append({"ts": ts, "h": h, "label": label, "answer_ts": None, "accepted": None,
+                                    "first_sent_ts": None, "first_done_ts": None})
+            return
+        if not is_tx and msg_type in (2, 3):
+            for st in reversed(self.starts):
+                if st["h"] == h and st["label"] == label and st["answer_ts"] is None and 0 <= ts - st["ts"] <= START_ANSWER_S * 1e9:
+                    st["answer_ts"], st["accepted"] = ts, msg_type == 2
+                    return
+
+    def _first_audio(self, fr, ts):
+        """The first audio packet sent after an accepted START, and the moment the device's link acknowledged it."""
+        for st in reversed(self.starts):
+            if st["h"] != fr.h:
+                continue
+            if st["accepted"] and st["first_done_ts"] is None and fr.first_ts >= st["ts"]:
+                st["first_sent_ts"], st["first_done_ts"] = fr.first_ts, ts
+            return
+
     def _complete(self, fr, ts):
         """A transmitted frame's last fragment was reported completed at `ts`."""
+        if self.starts and rtp_identity(fr.cid, fr.head) is not None:
+            self._first_audio(fr, ts)
         ms = (ts - fr.first_ts) / 1e6
         if ms < 0 or ms > MAX_DELAY_MS:
             self.bad_delays += 1
@@ -517,6 +550,34 @@ class AclMeter(threading.Thread):
             out["stream_window_s"] = round(window / 1e9, 2)
             out["suspended_s"] = round(stopped / 1e9, 2)
             out["suspended_pct"] = round(100.0 * min(stopped, window) / window, 1)
+        return out
+
+    def start_report(self, handles=None):
+        """How fast the stream started, from the host's AVDTP START commands on the link(s) of `handles` (None = all), or None
+        when the meter saw no START from the host (it was started after the stream). For the first START (the stream start):
+        `answer_ms`   START command -> the device's answer (the device's own reaction time),
+        `first_packet_ms` the first audio packet after it: handed to the controller -> acknowledged by the device's link,
+        `first_audio_ms`  START command -> that first audio packet acknowledged (the whole start, including the host's own
+                          time between the answer and the first packet, `host_ms`).
+        `restarts` counts later STARTs (after a suspend); `restart_answer_ms` their answer times. All from kernel timestamps."""
+        with self.lock:
+            sts = [dict(s) for s in self.starts if handles is None or s["h"] in handles]
+        if not sts:
+            return None
+
+        def ms(a, b):
+            return round((b - a) / 1e6, 1) if a is not None and b is not None else None
+        st = sts[0]
+        out = {"accepted": st["accepted"], "answer_ms": ms(st["ts"], st["answer_ts"]),
+               "first_packet_ms": ms(st["first_sent_ts"], st["first_done_ts"]),
+               "first_audio_ms": ms(st["ts"], st["first_done_ts"]),
+               "host_ms": ms(st["answer_ts"], st["first_sent_ts"]),
+               "restarts": len(sts) - 1,
+               "restart_answer_ms": [ms(s["ts"], s["answer_ts"]) for s in sts[1:] if s["answer_ts"] is not None][:20],
+               "rejected": sum(1 for s in sts if s["accepted"] is False),
+               "unanswered": sum(1 for s in sts if s["answer_ts"] is None),
+               "basis": "AVDTP START from the host -> the device's answer -> the first audio packet acknowledged by the device's link "
+                        "(kernel timestamps of the HCI monitor)"}
         return out
 
     def activity_report(self):

@@ -1,4 +1,4 @@
-# Ericsson BLE Demo — Deployment Guide (move to a fresh unit)
+# BluForge — Deployment Guide (move to a fresh unit)
 
 **Status:** every step in this guide was actually run and verified on 2026-10-06 — not
 written from memory. See the "What was actually verified" box at the end of each
@@ -60,10 +60,10 @@ run one job at a time there (1 radio = 1 job).
 ## 3. Step 1 — Build the offline package (run HERE, on this unit)
 
 ```bash
-cd /home/lanforge/Desktop/EricssonBluForge/deploy
-./package-offline.sh                      # writes /tmp/ericsson-bluforge-offline-<timestamp>.tar.gz
+cd <project folder>/deploy
+./package-offline.sh                      # writes /tmp/bluforge-offline-<timestamp>.tar.gz
 # or choose the output path yourself:
-./package-offline.sh /tmp/ericsson-bluforge.tar.gz
+./package-offline.sh /tmp/bluforge.tar.gz
 ```
 
 This produces a tarball (~70 KB) containing: the engine (`bluforge_cli.py`,
@@ -83,7 +83,7 @@ none are needed.
 Any transfer method works — the tarball is self-contained.
 
 ```bash
-scp /tmp/ericsson-bluforge.tar.gz root@<new-machine-ip>:/tmp/
+scp /tmp/bluforge.tar.gz root@<new-machine-ip>:/tmp/
 ```
 
 (USB stick, `rsync`, whatever your network policy allows is equally fine —
@@ -95,12 +95,12 @@ during *installation* that isn't needed, not during transfer.)
 ```bash
 ssh root@<new-machine-ip>
 cd /tmp
-tar xzf ericsson-bluforge.tar.gz
-cd ericsson-bluforge
+tar xzf bluforge.tar.gz
+cd bluforge
 sudo ./install.sh
 ```
 
-Default install location is `/opt/ericsson-bluforge`, default port `5480`.
+Default install location is `/opt/bluforge`, default port `5480`.
 Override either:
 
 ```bash
@@ -115,7 +115,7 @@ what it touches before running it as root):
 1. Checks `python3` and `bluetoothctl` are present and reports the hci
    devices currently visible (warns, doesn't block, if none are found yet).
 2. Copies `src/` and `docs/` into the install directory.
-3. Writes **one new file**, `/etc/systemd/system/ericsson-bluforge.service`
+3. Writes **one new file**, `/etc/systemd/system/bluforge.service`
    (from the template, with your `INSTALL_DIR`/`GUI_PORT` filled in),
    `daemon-reload`s, and `enable`s + `restart`s it.
 4. Polls the service's own `/api/status` for up to 15s to confirm it's
@@ -137,15 +137,15 @@ on boot). If you'd rather start it by hand every time (the choice made for
 the auto-start after installing:
 
 ```bash
-sudo systemctl disable ericsson-bluforge
+sudo systemctl disable bluforge
 ```
 
 Then start/stop it manually whenever you want it running:
 
 ```bash
-sudo systemctl start ericsson-bluforge     # or: stop
+sudo systemctl start bluforge     # or: stop
 # or run it directly in a terminal (useful for watching live logs):
-cd /opt/ericsson-bluforge && sudo python3 src/server.py --port 5480
+cd /opt/bluforge && sudo python3 src/server.py --port 5480
 ```
 
 ## 6. Step 4 — Verify the new hardware actually supports this, before trusting the GUI
@@ -157,7 +157,7 @@ specifically to catch hardware/firmware differences early, on your terms,
 not live in front of a customer.
 
 ```bash
-cd /opt/ericsson-bluforge/src        # or your INSTALL_DIR
+cd /opt/bluforge/src        # or your INSTALL_DIR
 
 # 1. Capabilities probe — no radio access needed, just confirms the code loads
 sudo python3 bluforge_cli.py caps --compact
@@ -289,11 +289,11 @@ These were explicit decisions made for this project, not accidents:
 ## 11. Uninstalling
 
 ```bash
-sudo systemctl stop ericsson-bluforge
-sudo systemctl disable ericsson-bluforge
-sudo rm -f /etc/systemd/system/ericsson-bluforge.service
+sudo systemctl stop bluforge
+sudo systemctl disable bluforge
+sudo rm -f /etc/systemd/system/bluforge.service
 sudo systemctl daemon-reload
-sudo rm -rf /opt/ericsson-bluforge     # or your INSTALL_DIR
+sudo rm -rf /opt/bluforge     # or your INSTALL_DIR
 ```
 
 This removes everything the installer added. It never modified any other
@@ -314,7 +314,7 @@ file, package, or system service, so nothing else needs reverting.
 | `src/verify_*.py` | Smoke tests — run these after any install, per Step 4. |
 | `deploy/install.sh` | The installer (idempotent). |
 | `deploy/package-offline.sh` | Builds the tarball this whole guide assumes you already have. |
-| `deploy/ericsson-bluforge.service` | The systemd unit template `install.sh` fills in. |
+| `deploy/bluforge.service` | The systemd unit template `install.sh` fills in. |
 | `docs/INSTALL_LOG.md` | **The authoritative, dated history of every file/package/service change ever made to the original unit, and every bug found and fixed, with the reasoning.** If anything in this guide is unclear, that file has the full story. |
 
 ---
@@ -349,9 +349,9 @@ configure: install the same package on the manager and on every resource that ha
 
 ```bash
 # on this unit (the manager): build once
-cd deploy && ./package-offline.sh                       # writes /tmp/ericsson-bluforge-offline-<time>.tar.gz
+cd deploy && ./package-offline.sh                       # writes /tmp/bluforge-offline-<time>.tar.gz
 # on EACH machine (manager and every resource): copy the file there, then
-tar xzf ericsson-bluforge-offline-*.tar.gz && cd ericsson-bluforge && sudo ./install.sh
+tar xzf bluforge-offline-*.tar.gz && cd bluforge && sudo ./install.sh
 ```
 
 Then open `http://<manager-ip>:5480/`. The Radios tab lists the units; their radios appear as `1.2.hci0` and so on. If a resource

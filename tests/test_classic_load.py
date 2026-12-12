@@ -63,6 +63,12 @@ class LoadArguments(unittest.TestCase):
             with self.assertRaises(ValueError, msg=str(bad)):
                 server.build_classic_argv("c_load", 1, bad)
 
+    def test_the_audio_file_error_says_where_the_file_must_be(self):
+        for bad, text in (("file:rel.wav", "absolute"), ("file:/x/y.txt", "must end in"), ("file:/no/such/file.wav", "unit that owns the radio")):
+            with self.assertRaises(ValueError) as cm:
+                server._source(bad)
+            self.assertIn(text, str(cm.exception))
+
     def test_it_is_a_classic_job_that_needs_a_reserved_radio(self):
         self.assertIn("c_load", server.CLASSIC_JOB_KINDS)
         self.assertNotIn("c_load", server.BLE_KINDS)
@@ -97,6 +103,11 @@ class FakeBZ:
 
     def subscribe(self, cb):
         self.cb = cb
+        return [cb]
+
+    def unsubscribe(self, ids):
+        if ids and self.cb in ids:
+            self.cb = None
 
     def call(self, path, iface, method, params=None, timeout_ms=0):
         self.calls.append(method)
@@ -211,7 +222,7 @@ def run_job(argv_tail, connect_outcomes, drop_at=5, xruns=0, **kw):
 
 
 def run_job_ctx(argv_tail, connect_outcomes, drop_at=5, xruns=0, audio_cls=FakeAudio, local=(), instant_waits=False,
-                acl_module=None):
+                acl_module=None, entry=None):
     """Run job_a2dp on fake hardware. connect_outcomes: one entry per do_connect call (the device starts connected, so the first call is the
     first RECONNECT attempt), an Exception to raise or None to succeed (the last entry repeats). Returns (exit code, summary dict)."""
     bz = FakeBZ()
@@ -255,14 +266,15 @@ def run_job_ctx(argv_tail, connect_outcomes, drop_at=5, xruns=0, audio_cls=FakeA
         bc.STOP.clear()
         st.enter_context(contextlib.redirect_stdout(out))
         try:
-            rc = bc.job_a2dp(a, bz)
+            rc = (entry or bc.job_a2dp)(a, bz)
         except bc.ClassicError as e:
             rc = e
     summary = None
     for line in out.getvalue().splitlines():
         if line.startswith('{"m":"summary"'):
             summary = json.loads(line)
-    return rc, summary, {"bz": bz, "audio": FakeAudio.instances[0] if FakeAudio.instances else None, "out": out.getvalue()}
+    return rc, summary, {"bz": bz, "audio": FakeAudio.instances[0] if FakeAudio.instances else None, "out": out.getvalue(),
+                         "dir": tmp}
 
 
 class LoadMode(unittest.TestCase):
@@ -306,6 +318,23 @@ class LoadMode(unittest.TestCase):
         rc, sm = run_job(["a2dp", ADDR, "-t", "1", "--interval", "0.02"], [None], drop_at=10 ** 6, xruns=50)
         self.assertEqual(rc, 2)
         self.assertIn("xruns", " ".join(sm["fail_reasons"]))
+        self.assertEqual((sm["xruns_measured"], sm["not_measured"]), (True, []))        # PipeWire counts them: nothing is skipped
+
+    def test_the_result_names_the_device_the_radio_and_what_was_asked_for(self):
+        props = {"/org/bluez/hci1/dev_AA_BB_CC_DD_EE_FF": {"Alias": "HTWS006", "Class": 0x240404, "Icon": "audio-headset",
+                                                           "Modalias": "bluetooth:v05D6p000Ad0240", "Address": ADDR,
+                                                           "UUIDs": ["0000110b-0000-1000-8000-00805f9b34fb"]},
+                 "/org/bluez/hci1": {"Address": "80:84:89:08:E2:0A", "Alias": "host"}}
+        with mock.patch.object(FakeBZ, "props", lambda self, path, iface: props.get(path), create=True):
+            rc, sm = run_job(["a2dp", ADDR, "-t", "1", "--interval", "0.02"], [None], drop_at=10 ** 6)
+        self.assertEqual(rc, 0)
+        self.assertEqual((sm["dut"]["name"], sm["dut"]["class"], sm["dut"]["profiles"]), ("HTWS006", "0x240404", ["A2DP Sink (0000110b)"]))
+        self.assertEqual(sm["radio"], {"hci": 1, "addr": "80:84:89:08:E2:0A"})
+        self.assertEqual((sm["requested_duration_s"], sm["interval_s"]), (1, 0.02))
+
+    def test_a_bluez_that_cannot_say_who_the_device_is_does_not_break_the_run(self):
+        rc, sm = run_job(["a2dp", ADDR, "-t", "1", "--interval", "0.02"], [None], drop_at=10 ** 6)
+        self.assertEqual((rc, sm["dut"], sm["radio"]), (0, None, {"hci": 1, "addr": None}))
 
 
 PA_CARDS = """Card #0
@@ -427,10 +456,20 @@ class InternalReceiver(unittest.TestCase):
         self.assertEqual((sm["sound_server"], sm["xruns_measured"]), ("pipewire", True))
         self.assertEqual(ctx["audio"].loop_calls, 0)
 
-    def test_the_a2dp_test_is_refused_on_pulseaudio(self):
-        rc, sm, ctx = run_job_ctx(["a2dp", ADDR, "-t", "1", "--interval", "0.02"], [None], audio_cls=FakePulseAudio)
-        self.assertIsInstance(rc, bc.ClassicError)
-        self.assertIn("PulseAudio", str(rc))
+    def test_the_a2dp_test_runs_on_pulseaudio_and_says_underruns_are_not_measured(self):
+        # It used to be refused here. Everything but the underrun count can be measured on PulseAudio (delay, jitter, throughput, RSSI,
+        # disconnects), so it runs, skips that one check, says so on the console and in the result, and never counts it as a pass.
+        rc, sm, ctx = run_job_ctx(["a2dp", ADDR, "-t", "1", "--interval", "0.02"], [None], drop_at=10 ** 6, audio_cls=FakePulseAudio, xruns=50)
+        self.assertEqual(rc, 0, sm and sm.get("fail_reasons"))
+        self.assertEqual((sm["test"], sm["sound_server"], sm["xruns_measured"], sm["not_measured"]), ("a2dp", "pulse", False, ["xruns"]))
+        self.assertEqual(sm["xruns"], 0)                                       # the stand-in monitor counts nothing; the flag says so
+        self.assertIn("cannot report audio underruns", ctx["out"])
+
+    def test_on_pulseaudio_the_other_limits_still_judge_the_run(self):
+        rc, sm, _ = run_job_ctx(["a2dp", ADDR, "-t", "1", "--interval", "0.02", "--reconnect"], [None], audio_cls=FakePulseAudio)
+        self.assertEqual(rc, 2)                                                # one disconnect, the default limit is none
+        self.assertIn("disconnect", " ".join(sm["fail_reasons"]))
+        self.assertEqual(sm["not_measured"], ["xruns"])
 
     def test_a_failed_start_never_leaves_an_internal_receiver_connected(self):
         # a bad audio file fails AFTER the link is up and the loopback parked: the pair must still be dropped

@@ -19,7 +19,7 @@ advertisement, an interference job, a survey or a Classic test on a resource rad
    (`DEPLOYMENT_GUIDE.md`): `sudo ./install.sh`. Use the same port (5480) everywhere.
 2. Open `http://<manager-ip>:5480/`. Within about ten seconds the resources that run BluForge appear. Nothing to configure.
 3. A resource listed in grey as *no BluForge* either does not run it yet or cannot be reached on that port. On the resource
-   check `systemctl status ericsson-bluforge`, that it listens on all interfaces (the default), and the firewall
+   check `systemctl status bluforge`, that it listens on all interfaces (the default), and the firewall
    (`sudo firewall-cmd --state`; the manager must be able to reach port 5480). A LANforge unit that never runs BluForge
    stays grey for good and is asked about only once a minute. Resources that are not LANforge units are not shown at all:
    the manager's list also holds phones and other interop devices, and only a resource whose hardware version (`hw version`

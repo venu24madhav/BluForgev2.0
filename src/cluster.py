@@ -37,7 +37,7 @@ RESOURCE_QUERY = "/resource/all?fields=eid,hostname,ctrl-ip,phantom,hw%20version
 FILE_PREFIX = re.compile(r"^(\d+)__(.+)$")   # a result file of a resource is listed as "<base>__<name>"
 
 # how long each kind of forwarded request may take (Classic actions can legitimately run for minutes)
-TIMEOUTS = {"/api/classic/action": 200.0, "/api/stop_all": 60.0, "/api/stop": 25.0}
+TIMEOUTS = {"/api/classic/action": 200.0, "/api/stop_all": 60.0, "/api/stop": 25.0, "/api/conformance/answer": 10.0}
 DEFAULT_TIMEOUT = 15.0
 
 
@@ -719,7 +719,7 @@ class Cluster:
                     data["reserved"] = [u.base + d for d in data["reserved"] if isinstance(d, int)]
                 u.status_at = 0.0
             return st, data
-        if path == "/api/stop":
+        if path in ("/api/stop", "/api/conformance/answer"):       # requests about a job: the job's resource answers
             jid = str(body.get("job_id") or "")
             if ":" not in jid:
                 return None                                       # one of this unit's own jobs

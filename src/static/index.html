@@ -113,7 +113,7 @@
             <option value="tone">Tone 440 Hz</option>
             <option value="file">Audio file (real music, loops)</option>
           </select></div>
-        <div class="lf-field hidden" id="cl_file_f"><label>Audio file path on this unit</label>
+        <div class="lf-field hidden" id="cl_file_f"><label>Audio file path (on the unit that owns the radio)</label>
           <input class="lf-input" id="cl_file" placeholder="/home/lanforge/music.mp3" size="30"></div>
         <div class="lf-field cl-a"><label>Codec</label>
           <select class="lf-input" id="cl_codec">
@@ -432,7 +432,7 @@
     </fieldset>
 
     <fieldset class="lf-group">
-      <legend>A2DP stream test (host = source, DUT = sink)</legend>
+      <legend>B. Performance: A2DP stream test (BluForge-defined KPIs; host = source, DUT = sink)</legend>
       <div class="lf-row">
         <div class="lf-field"><label>Duration (s, 0 = until stopped)</label>
           <input class="lf-input" id="c_a2_dur" value="60" size="6"></div>
@@ -443,7 +443,7 @@
             <option value="noise">White noise (worst-case for VBR codecs)</option>
             <option value="file">Audio file (mp3, mpeg, wav, m4a, flac, ogg...)</option>
           </select></div>
-        <div class="lf-field hidden" id="c_a2_file_f"><label>Audio file path on this unit (loops)</label>
+        <div class="lf-field hidden" id="c_a2_file_f"><label>Audio file path (on the unit that owns the radio; loops)</label>
           <input class="lf-input" id="c_a2_file" placeholder="/home/lanforge/music.mp3" size="34"></div>
         <div class="lf-field"><label>Codec</label>
           <select class="lf-input" id="c_a2_codec">
@@ -452,9 +452,19 @@
             <option value="ldac">LDAC</option><option value="aptx">aptX</option>
             <option value="aptx_hd">aptX HD</option>
           </select></div>
-        <label class="lf-check"><input type="checkbox" id="c_a2_reconnect"> reconnect + resume if the DUT drops</label>
       </div>
       <div class="lf-row">
+        <div class="lf-field"><label title="The test is repeated this many times, each from a disconnected device, so the report shows how well the results repeat (median and range). 3 at least; 5 to show a firmware change reliably.">Runs (1-10)</label>
+          <input class="lf-input" id="c_a2_runs" value="3" size="4"></div>
+        <div class="lf-field"><label title="Recorded in the report, so before/after reports of a firmware change can be told apart.">Device firmware version</label>
+          <input class="lf-input" id="c_a2_fw" placeholder="e.g. 1.2.3" size="12"></div>
+        <div class="lf-field"><label title="Results taken at different distances cannot be compared.">Distance to the device (m)</label>
+          <input class="lf-input" id="c_a2_dist" placeholder="e.g. 1" size="5"></div>
+        <div class="lf-field"><label>Set-up note (optional)</label>
+          <input class="lf-input" id="c_a2_note" placeholder="e.g. lab bench, line of sight" size="24"></div>
+      </div>
+      <div class="lf-row">
+        <div class="lf-field"><label title="How loud the test audio is, in % of the normal level. Low values are quiet for the listener; the Bluetooth data rate and the KPIs do not change.">Audio level (%, 100 = normal)</label><input class="lf-input" id="c_a2_lvl" value="100" size="5"></div>
         <div class="lf-field"><label>PASS if active &ge; (%)</label><input class="lf-input" id="c_a2_act" value="95" size="5"></div>
         <div class="lf-field"><label>max xruns</label><input class="lf-input" id="c_a2_xr" value="5" size="5"></div>
         <div class="lf-field"><label>max disconnects</label><input class="lf-input" id="c_a2_dc" value="0" size="5"></div>
@@ -464,6 +474,18 @@
         <span class="spacer"></span>
         <button class="lf-btn primary" id="c_a2_start">Start A2DP test</button>
       </div>
+    </fieldset>
+
+    <fieldset class="lf-group">
+      <legend>Compare two A2DP tests (before / after a firmware change, or two devices)</legend>
+      <div class="lf-row">
+        <div class="lf-field"><label>A (before)</label><select class="lf-input" id="c_cmp_a"></select></div>
+        <div class="lf-field"><label>B (after)</label><select class="lf-input" id="c_cmp_b"></select></div>
+        <button class="lf-btn" id="c_cmp_load">Refresh list</button>
+        <button class="lf-btn primary" id="c_cmp_html">Compare (HTML)</button>
+        <button class="lf-btn" id="c_cmp_pdf">Compare (PDF)</button>
+      </div>
+      <div class="lf-row"><span class="c-cmp-hint" id="c_cmp_hint">Lists the A2DP tests saved on every unit. Test both in the same place, at the same distance, with the same number of runs.</span></div>
     </fieldset>
 
     <fieldset class="lf-group">
@@ -484,15 +506,21 @@
           </div></div>
       </div>
       <div class="lf-row">
-        <div class="lf-field"><label>Button watch: press these on the DUT</label>
+        <div class="lf-field"><label title="Tick only what the earbud's maker says it supports (its AVRCP ICS). Each ticked key must be seen on the air for AVRCP/CT/PTT/BV-01-C and BV-02-C to pass.">Button watch: keys the earbud claims</label>
           <div class="lf-radio-checks" id="c_keys">
-            <label><input type="checkbox" value="PLAYPAUSE" checked><span>Play/Pause</span></label>
-            <label><input type="checkbox" value="NEXT" checked><span>Next</span></label>
-            <label><input type="checkbox" value="PREVIOUS" checked><span>Previous</span></label>
-            <label><input type="checkbox" value="VOLUMEUP" checked><span>Vol +</span></label>
-            <label><input type="checkbox" value="VOLUMEDOWN" checked><span>Vol -</span></label>
+            <label><input type="checkbox" value="PLAY" checked><span>Play</span></label>
+            <label><input type="checkbox" value="PAUSE" checked><span>Pause</span></label>
+            <label><input type="checkbox" value="STOP"><span>Stop</span></label>
+            <label><input type="checkbox" value="FORWARD" checked><span>Next</span></label>
+            <label><input type="checkbox" value="BACKWARD" checked><span>Previous</span></label>
+            <label><input type="checkbox" value="FAST_FORWARD"><span>Fast fwd</span></label>
+            <label><input type="checkbox" value="REWIND"><span>Rewind</span></label>
+            <label><input type="checkbox" value="VOLUME_UP"><span>Vol + key</span></label>
+            <label><input type="checkbox" value="VOLUME_DOWN"><span>Vol - key</span></label>
+            <label><input type="checkbox" value="ABSOLUTE_VOLUME" checked><span>Volume change (absolute)</span></label>
           </div></div>
         <div class="lf-field"><label>Timeout (s)</label><input class="lf-input" id="c_w_dur" value="120" size="5"></div>
+        <label class="lf-check" title="Prompts appear on this page; answer them while the test runs"><input type="checkbox" id="c_w_op" checked> Someone is at the earbud</label>
         <button class="lf-btn primary" id="c_w_start">Start button watch</button>
       </div>
     </fieldset>
@@ -509,6 +537,14 @@
         <div class="lf-field"><label>Audio duration (s)</label><input class="lf-input" id="c_hf_dur" value="20" size="5"></div>
         <div class="lf-field"><label>Caller ID shown on DUT</label><input class="lf-input" id="c_hf_num" value="+15551234567" size="16"></div>
         <div class="lf-field"><label>Ring timeout (s)</label><input class="lf-input" id="c_hf_ring" value="15" size="5"></div>
+        <div class="lf-field"><label>Voice codec</label>
+          <select class="lf-input" id="c_hf_codec">
+            <option value="auto">Auto (mSBC if the DUT offers it)</option>
+            <option value="msbc">mSBC (wide-band) only</option>
+            <option value="cvsd">CVSD (narrow-band) only</option>
+          </select></div>
+        <div class="lf-field"><label>Audio level (%, 100 = normal)</label><input class="lf-input" id="c_hf_lvl" value="100" size="4"></div>
+        <label class="lf-check" title="Needed for HFP/HF/ICA/BV-04-C and TCA/BV-01-C: the page asks if the earbud rings, if the tone is heard, and to end the call on the earbud"><input type="checkbox" id="c_hf_op" checked> Someone is at the earbud</label>
         <span class="spacer"></span>
         <button class="lf-btn primary" id="c_hf_start">Start HFP test</button>
       </div>
@@ -525,31 +561,89 @@
       </div>
     </fieldset>
 
+    <fieldset class="lf-group" id="cf_group">
+      <legend>A. Conformance: A2DP Sink / AVDTP (checks traceable to SIG test-case IDs; host plays the phone, DUT = headset or speaker)</legend>
+      <p class="note" style="margin:0 0 8px">Runs BluForge's own test procedures and reports them against the Bluetooth SIG test-case IDs
+        for the Sink role (A2DP/SNK, AVDTP/SNK, IOPT). Pre-compliance and interoperability testing only: not a Bluetooth SIG
+        Validated Test System, and the results are not qualification results. Uses the selected radio and DUT above;
+        the DUT must be paired.</p>
+      <div class="lf-row">
+        <div class="lf-field"><label>Procedures</label>
+          <div class="lf-radio-checks cf-procs" id="cf_procs"><span class="note">loading catalogue...</span></div></div>
+      </div>
+      <div class="lf-row">
+        <div class="lf-field"><label>Operator</label>
+          <select class="lf-input" id="cf_operator">
+            <option value="gui">I am at the bench (answer prompts here)</option>
+            <option value="none">Unattended (skip assisted procedures)</option>
+          </select></div>
+        <div class="lf-field"><label>DUT can connect by itself</label>
+          <select class="lf-input cf-decl" data-key="dut_can_connect"><option value="">ask</option><option value="yes">yes</option><option value="no">no</option></select></div>
+        <div class="lf-field"><label>DUT can disconnect by itself</label>
+          <select class="lf-input cf-decl" data-key="dut_can_disconnect"><option value="">ask</option><option value="yes">yes</option><option value="no">no</option></select></div>
+        <div class="lf-field"><label>Someone can listen</label>
+          <select class="lf-input cf-decl" data-key="listener"><option value="">ask</option><option value="yes">yes</option><option value="no">no</option></select></div>
+        <div class="lf-field"><label>Single speaker (mono)</label>
+          <select class="lf-input cf-decl" data-key="mono"><option value="">ask</option><option value="yes">yes</option><option value="no">no</option></select></div>
+        <label class="lf-check"><input type="checkbox" id="cf_trace" checked> record HCI trace (evidence)</label>
+        <span class="spacer"></span>
+        <button class="lf-btn primary" id="cf_start">Start conformance run</button>
+      </div>
+      <div class="cf-prompt hidden" id="cf_prompt">
+        <div class="cf-prompt-text" id="cf_prompt_text"></div>
+        <div class="c-btns" id="cf_prompt_btns"></div>
+      </div>
+      <div class="lf-tablewrap hidden" id="cf_progress_wrap">
+        <div class="cap" id="cf_progress_cap">Procedures</div>
+        <table class="lf-table" id="cf_progress"><thead><tr><th>Procedure</th><th>Type</th><th>Verdict</th><th>Checks</th></tr></thead><tbody></tbody></table>
+      </div>
+      <div class="c-result hidden" id="cf_result"></div>
+      <details class="cf-cat" id="cf_cat">
+        <summary>SIG test-case catalogue and coverage</summary>
+        <div class="note" id="cf_cat_note"></div>
+        <div class="lf-tablewrap"><table class="lf-table" id="cf_catTable">
+          <thead><tr><th>SIG test case</th><th>Group</th><th>Mapping</th><th>Coverage</th><th>Automation</th><th>BluForge procedures / reason</th></tr></thead>
+          <tbody></tbody></table></div>
+      </details>
+    </fieldset>
+
     <div class="c-result hidden" id="c_result"></div>
 
     <fieldset class="lf-group">
       <legend>Live metrics</legend>
-      <div class="c-grid" id="c_live">
-        <div><span>Job</span><b id="c_l_job">idle</b></div>
-        <div><span>Elapsed</span><b id="c_l_t">-</b></div>
-        <div><span>Transport</span><b id="c_l_state">-</b></div>
-        <div><span>RSSI</span><b id="c_l_rssi">-</b></div>
-        <div><span>Link quality</span><b id="c_l_lq">-</b></div>
-        <div><span>ACL TX rate</span><b id="c_l_kbps">-</b></div>
-        <div><span>Xruns</span><b id="c_l_xr">-</b></div>
-        <div title="Time one audio packet needs to cross the link: first fragment handed to the controller until the controller reports the last fragment completed. Not the audio latency a listener hears."><span>Link delay avg / p95 / max</span><b id="c_l_dly">-</b></div>
-        <div title="Mean difference in delay between consecutive audio packets in the last interval."><span>Link jitter</span><b id="c_l_jit">-</b></div>
-        <div id="c_l_lb_box" class="hidden" title="Internal receiver only: audio packets sent but never received by the other radio."><span>Packets lost (loopback)</span><b id="c_l_lb">-</b></div>
-        <div><span>Active</span><b id="c_l_act">-</b></div>
-        <div><span>Disconnects</span><b id="c_l_dc">0</b></div>
-        <div><span>AVRCP keys</span><b id="c_l_keys">0</b></div>
+      <div class="c-headline" id="c_headline">
+        <div class="c-tile" id="c_hs" title="Whether audio is flowing (the transport state) and the share of the run so far in which it was."><span>Stream</span><b id="c_hs_v">idle</b></div>
+        <div class="c-tile" id="c_hd" title="Time one audio packet needs to cross the link: first fragment handed to the controller until the controller reports the last fragment completed. Not the audio latency a listener hears."><span>Link delay, last interval</span><b id="c_hd_v">-</b></div>
+        <div class="c-tile" id="c_hj" title="Mean difference in delay between consecutive audio packets in the last interval."><span>Link jitter, last interval</span><b id="c_hj_v">-</b></div>
+        <div class="c-tile" id="c_hr" title="The RSSI offset the controller reports for this link: 0 = received power inside its normal (golden) range, below 0 = weaker than that. It is not dBm."><span>Signal (RSSI offset)</span><b id="c_hr_v">-</b></div>
       </div>
+      <div class="note" id="c_h_note">No test running. Start one above; this box then shows the link as it is right now.</div>
       <div class="c-charts">
-        <div><div class="cap">RSSI offset (dB; 0 = inside the golden receive range)</div><canvas id="c_ch_rssi" width="520" height="130"></canvas></div>
-        <div><div class="cap" id="c_ch_kbps_cap">ACL throughput, exact (kbit/s) - TX sent / controller-completed / RX</div><canvas id="c_ch_kbps" width="520" height="130"></canvas></div>
-        <div><div class="cap">Link delay per interval (ms) - average / 95th percentile / maximum; jitter below</div><canvas id="c_ch_dly" width="520" height="130"></canvas></div>
-        <div><div class="cap">Link jitter per interval (ms) - mean delay difference between consecutive audio packets</div><canvas id="c_ch_jit" width="520" height="130"></canvas></div>
+        <div><div class="cap">Link delay per interval (ms): average / 95th percentile / slowest packet</div><canvas id="c_ch_dly" width="520" height="130"></canvas></div>
+        <div><div class="cap">Signal: RSSI offset (dB). 0 = inside the normal range, below 0 = weak</div><canvas id="c_ch_rssi" width="520" height="130"></canvas></div>
       </div>
+      <details class="c-more" id="c_more">
+        <summary>More live details (link quality, throughput, jitter chart, counters)</summary>
+        <div class="c-grid" id="c_live">
+          <div><span>Job</span><b id="c_l_job">idle</b></div>
+          <div><span>Elapsed</span><b id="c_l_t">-</b></div>
+          <div><span>Transport</span><b id="c_l_state">-</b></div>
+          <div><span>RSSI</span><b id="c_l_rssi">-</b></div>
+          <div><span>Link quality</span><b id="c_l_lq">-</b></div>
+          <div><span>ACL TX rate</span><b id="c_l_kbps">-</b></div>
+          <div><span>Xruns</span><b id="c_l_xr">-</b></div>
+          <div title="Time one audio packet needs to cross the link: first fragment handed to the controller until the controller reports the last fragment completed. Not the audio latency a listener hears."><span>Link delay avg / p95 / max</span><b id="c_l_dly">-</b></div>
+          <div title="Mean difference in delay between consecutive audio packets in the last interval."><span>Link jitter</span><b id="c_l_jit">-</b></div>
+          <div id="c_l_lb_box" class="hidden" title="Internal receiver only: audio packets sent but never received by the other radio."><span>Packets lost (loopback)</span><b id="c_l_lb">-</b></div>
+          <div><span>Active</span><b id="c_l_act">-</b></div>
+          <div><span>Disconnects</span><b id="c_l_dc">0</b></div>
+          <div><span>AVRCP keys</span><b id="c_l_keys">0</b></div>
+        </div>
+        <div class="c-charts">
+          <div><div class="cap" id="c_ch_kbps_cap">ACL throughput, exact (kbit/s) - TX sent / controller-completed / RX</div><canvas id="c_ch_kbps" width="520" height="130"></canvas></div>
+          <div><div class="cap">Link jitter per interval (ms) - mean delay difference between consecutive audio packets</div><canvas id="c_ch_jit" width="520" height="130"></canvas></div>
+        </div>
+      </details>
     </fieldset>
 
     <div class="lf-tablewrap">
@@ -574,5 +668,11 @@
 
 <script src="/app.js"></script>
 <script src="/classic.js"></script>
+<script src="/conformance.js"></script>
+  <!-- operator prompt for HFP / button tests: fixed on top of every tab so the person at the earbud cannot miss it -->
+  <div class="cf-prompt op-float hidden" id="c_prompt" role="alertdialog" aria-live="assertive">
+    <div class="op-float-head">The running test needs you</div>
+    <div id="c_prompt_list"></div>
+  </div>
 </body>
 </html>

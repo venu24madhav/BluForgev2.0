@@ -118,8 +118,8 @@ judged unless given. The interference stream (`load`) and traffic jobs report bu
   seen; a heavier load was not tried because the units were not free to be saturated.
 * **Controllers other than the Intel BE200**, and **real sinks** (earbuds, speakers): none was available. The sender-side figure is the
   only one a real sink allows; its agreement with the true delay was established on the BE200 pair only.
-* **PulseAudio units.** The measurement works there (SBC capture above). The A2DP test itself is refused on PulseAudio (it cannot
-  count underruns); the interference stream (`load`) runs. With an internal receiver the receiving radio suspends the stream every ~5 s
+* **PulseAudio units.** The measurement works there (SBC capture above). The A2DP test runs on PulseAudio too (since 2026-11-25), but it
+  cannot count underruns: that KPI is reported as "not measured" and left out of the verdict (it used to be refused). With an internal receiver the receiving radio suspends the stream every ~5 s
   (see `REALISTIC_INTERFERENCE.md`, "Sound servers"); the interference stream resumes the sink each time, the delay figures cover the
   packets that were sent, and the result reports the suspended time (`stream_control`).
 

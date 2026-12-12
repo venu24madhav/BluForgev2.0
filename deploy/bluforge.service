@@ -1,5 +1,5 @@
 [Unit]
-Description=Ericsson BLE demo web service (BE200 interference + ADV lab)
+Description=BluForge Bluetooth test service (BLE interference/advertising, Classic A2DP/AVRCP/HFP, A2DP Sink conformance)
 After=network-online.target bluetooth.service
 Wants=network-online.target bluetooth.service
 # Deliberately NO Requires=/PartOf= on lanforge.service or bluetooth.service:
@@ -16,7 +16,7 @@ Environment=PYTHONUNBUFFERED=1
 ExecStart=/usr/bin/python3 __INSTALL_DIR__/src/server.py --host __GUI_HOST__ --port __GUI_PORT__
 Restart=on-failure
 RestartSec=3
-# journalctl -u ericsson-bluforge -f for live logs
+# journalctl -u bluforge -f for live logs
 
 [Install]
 WantedBy=multi-user.target

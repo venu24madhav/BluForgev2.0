@@ -1,4 +1,4 @@
-/* Ericsson BLE demo GUI - client logic. Pure vanilla JS, no build step,
+/* BluForge GUI - client logic. Pure vanilla JS, no build step,
    no external libraries (matches the project's "no deps to install"
    constraint end to end: this file is static and ships with the project). */
 (function () {
@@ -251,11 +251,12 @@
   });
   $("refreshBtn").addEventListener("click", function () { refreshStatus(); loadCaps(); });
   $("helpBtn").addEventListener("click", function () {
-    alert("BE200 BLE Lab - Interference (DTM) + Advertisement generator across the BE200 "
+    alert("BluForge - BLE interference (DTM) and advertising across all BE200 "
       + "Bluetooth controllers of this unit and, on a LANforge manager, of every clustered resource that runs BluForge (named like 1.2.hci0). "
       + "Start a job on an idle radio from the "
       + "Interference/Advertise/Sniff tabs; the Radios tab shows what's running where. "
-      + "The Bluetooth Classic tab reserves one radio for BR/EDR work (pair, A2DP, AVRCP) - it stays under BlueZ. "
+      + "The Bluetooth Classic tab reserves one radio for BR/EDR work (pair, A2DP, AVRCP, HFP, and the A2DP Sink / AVDTP "
+      + "conformance run) - it stays under BlueZ. "
       + "The Interference tab can also stream a live A2DP link from a Classic radio as realistic Classic interference.");
   });
 

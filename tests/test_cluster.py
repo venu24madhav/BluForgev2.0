@@ -150,6 +150,8 @@ class FakePeer:
                     return self._json(200, {"ok": True, "msg": "started", "job_id": "job7", "argv": ["fake"]})
                 if p == "/api/stop":
                     return self._json(200, {"ok": True, "msg": "stopped"})
+                if p == "/api/conformance/answer":
+                    return self._json(200, {"ok": True, "msg": "delivered"})
                 if p == "/api/stop_all":
                     return self._json(200, {"ok": True})
                 if p == "/api/classic/reserve":
@@ -335,6 +337,11 @@ class Jobs(ClusterTestCase):
     def test_a_bad_dev_is_refused_exactly_as_before(self):
         st, r = self.hub.post("/api/start", {"tool": "adv", "dev": "banana", "params": {}})
         self.assertIn(st, (400, 409))
+
+    def test_operator_answer_goes_to_the_unit_named_in_the_job_id(self):
+        st, r = self.hub.post("/api/conformance/answer", {"job_id": "1.2:job3", "prompt": "p1", "answer": "ringing"})
+        self.assertEqual((st, r["ok"]), (200, True))
+        self.assertEqual(self.p12.posts("/api/conformance/answer")[0][3], {"job_id": "job3", "prompt": "p1", "answer": "ringing"})
 
     def test_stop_goes_to_the_unit_named_in_the_job_id(self):
         st, r = self.hub.post("/api/stop", {"job_id": "1.2:job1"})

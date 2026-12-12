@@ -1,4 +1,4 @@
-/* Ericsson BLE demo GUI - styled after the real LANforge 5.5.3 Java client
+/* BluForge GUI - styled after the real LANforge 5.5.3 Java client
    (Metal/Ocean look & feel). Tokens and component recipes below are copied
    from recon/02_lanforge_gui_style.md, which derived them from the running
    client's own bytecode (lfclient.jar via javap) and a headless JDK render
@@ -223,6 +223,18 @@ a.lf-link { color: #1a4fa0; cursor: pointer; }
 .c-result.fail { border-color: #b00; background: #ffe9e9; }
 .c-result h4 { margin: 0 0 4px 0; font-size: 13px; }
 .c-result ul { margin: 2px 0 0 18px; padding: 0; }
+.c-reports { margin-top: 8px; font-size: 12px; }
+.c-reports-label { font-weight: bold; margin-right: 6px; }
+.c-report-link { margin-right: 14px; }
+.c-headline { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px 10px; }
+.c-tile { border: 1px solid var(--lf-border-soft); background: #fff; padding: 6px 10px; display: flex; flex-direction: column; min-height: 46px; }
+.c-tile span { font-size: 11px; color: #678; }
+.c-tile b { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.c-tile.ok { border-color: #8cc58f; background: #f1fbf2; }
+.c-tile.warn { border-color: #e0a800; background: #fff4d6; }
+.c-more { margin-top: 10px; }
+.c-more > summary { cursor: pointer; font-size: 12px; color: #345; padding: 2px 0; }
+.c-more[open] > summary { margin-bottom: 8px; }
 .c-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; margin-top: 10px; }
 .c-charts .cap { text-align: left; font-size: 11px; color: #456; padding: 0 0 2px 2px; }
 .c-charts canvas { width: 100%; height: 110px; border: 1px solid var(--lf-border-soft); background: #fff; display: block; }
@@ -251,3 +263,26 @@ table.lf-table td.wrap { white-space: normal; max-width: 420px; }
 
 /* LANforge cluster: a heading row for each unit in the radios table */
 table.lf-table tr.unitrow td { background: #e4eefa; color: #123; font-weight: 700; font-size: 11px; padding: 3px 8px; border-top: 2px solid var(--lf-border); }
+.c-cmp-hint { font-size: 12px; color: var(--muted, #57606a); }
+/* ---- conformance panel */
+.cf-procs label { gap: 5px; }
+.cf-tag { font-size: 9px; padding: 0 4px; border: 1px solid var(--lf-border); border-radius: 2px; color: #567; background: #f4f8fb; }
+.cf-tag.assisted { background: #fff4d6; border-color: #c9a227; color: #5a4600; }
+.cf-v { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 2px; color: #fff; background: #80868b; white-space: nowrap; }
+.cf-v.pass { background: #1b7f3b; } .cf-v.fail { background: #b3261e; } .cf-v.inconc { background: #a15c00; }
+.cf-v.err { background: #6b2fa3; } .cf-v.na { background: #5f6368; } .cf-v.run { background: #1a4fa0; }
+.cf-checks div { font-size: 11px; } .cf-checks .ok { color: #1b6b30; } .cf-checks .bad { color: #a01d1d; } .cf-checks .unk { color: #8a5300; }
+.cf-reason { font-size: 11px; color: #8a5300; }
+.cf-prompt { border: 2px solid #1a4fa0; background: #eef4ff; padding: 10px 12px; margin: 6px 0 10px; }
+.cf-prompt-text { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+.cf-cat { margin-top: 8px; } .cf-cat summary { cursor: pointer; font-size: 12px; color: #1a4fa0; }
+.cf-cat .lf-tablewrap { max-height: 360px; margin-top: 6px; }
+td.cf-id { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; white-space: nowrap; }
+.cf-title { font-family: inherit; color: #678; font-size: 10px; white-space: normal; }
+
+/* operator prompt for HFP / AVRCP button tests: always on screen, whatever tab is open */
+.op-float { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: 1000; width: min(620px, 92vw);
+  box-shadow: 0 6px 24px rgba(0,0,0,.25); border-radius: 6px; }
+.op-float-head { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: #1a4fa0; margin-bottom: 4px; }
+.op-float .c-btns button { font-size: 14px; padding: 6px 16px; }
+.op-card + .op-card { border-top: 1px solid #b9cbe8; margin-top: 8px; padding-top: 8px; }

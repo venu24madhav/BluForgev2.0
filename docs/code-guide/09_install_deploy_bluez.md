@@ -1,14 +1,14 @@
 # 09 - Installing, packaging and the BlueZ mechanism
 
-Files: `deploy/install.sh`, `deploy/package-offline.sh`, `deploy/ericsson-bluforge.service`,
-`deploy/bluforge-bluez.sh`, `desktop/start-and-open.sh`, `desktop/Ericsson-BLE-Demo.desktop`,
+Files: `deploy/install.sh`, `deploy/package-offline.sh`, `deploy/bluforge.service`,
+`deploy/bluforge-bluez.sh`, `desktop/start-and-open.sh`, `desktop/BluForge.desktop`,
 `docs/BLUEZ_INSTALL.md`, `docs/lf_kinstall-bluforge-stage.patch`.
 
 ## The big picture
 ```
 developer machine                              target unit
   deploy/package-offline.sh  ──► .tar.gz ──►   tar xzf && sudo ./install.sh
-   (builds the package)                          ├─ copies src/ + docs/ to /opt/ericsson-bluforge
+   (builds the package)                          ├─ copies src/ + docs/ to /opt/bluforge
                                                  ├─ installs /usr/local/sbin/bluforge-bluez
                                                  ├─ writes + starts the systemd service (port 5480)
                                                  └─ waits until the page answers, prints its URL
@@ -19,18 +19,18 @@ developer machine                              target unit
 2. Deletes `__pycache__`, `*.pyc` and any stray core-dump files from the copy (a crashed `btmon` once left one in `src/`).
 3. Copies `docs/`, `install.sh`, the systemd unit template and `bluforge-bluez.sh`; makes the scripts executable.
 4. Writes a `README-INSTALL.txt` into the package (states that BlueZ is **not** included).
-5. Packs it all into `/tmp/ericsson-bluforge-offline-<timestamp>.tar.gz` (or the path you give) and prints the size.
+5. Packs it all into `/tmp/bluforge-offline-<timestamp>.tar.gz` (or the path you give) and prints the size.
 
 ## `deploy/install.sh` - run on the target unit (as root, safe to re-run)
-Settings: `INSTALL_DIR` (default `/opt/ericsson-bluforge`), `GUI_PORT` (default 5480).
+Settings: `INSTALL_DIR` (default `/opt/bluforge`), `GUI_PORT` (default 5480).
 1. **Sanity checks (warnings only, nothing blocks):** root? `src/` present? python3 present and its version; does Python's `socket` module have `AF_BLUETOOTH`; is `bluetoothctl` present (if not: prints that BlueZ is installed by the end-user and how); how many `hciN` radios are visible under `/sys/class/bluetooth`.
 2. **Copy the program:** `rsync -a --delete src/` (or `cp -a` if rsync is missing) to `$INSTALL_DIR/src`, plus the docs.
 3. **Install the BlueZ helper:** `install -m 0755 bluforge-bluez.sh /usr/local/sbin/bluforge-bluez` (warns if the script is missing from the package).
-4. **Install the service:** fills `__INSTALL_DIR__` and `__GUI_PORT__` into the unit template, writes `/etc/systemd/system/ericsson-bluforge.service`, `daemon-reload`, `enable`, `restart`.
+4. **Install the service:** fills `__INSTALL_DIR__` and `__GUI_PORT__` into the unit template, writes `/etc/systemd/system/bluforge.service`, `daemon-reload`, `enable`, `restart`.
 5. **Verify:** polls `http://127.0.0.1:<port>/api/status` for up to 15 s using a small Python snippet; prints "GUI is up" or the `journalctl` command to look at.
 6. Prints the URL (`http://<ip>:5480`) and the useful `systemctl` / `journalctl` commands.
 
-## `deploy/ericsson-bluforge.service` - the systemd unit
+## `deploy/bluforge.service` - the systemd unit
 - Starts `python3 .../src/server.py --port <port>` as **root** (raw HCI needs it), working directory = install dir, `PYTHONUNBUFFERED=1`.
 - `After=` / `Wants=` network-online and `bluetooth.service`. These are **soft** dependencies on purpose: a missing `bluetooth.service` (no BlueZ yet) does not stop BluForge starting, and a BluForge failure cannot stop Bluetooth or LANforge.
 - `Restart=on-failure`, `RestartSec=3`; `WantedBy=multi-user.target` (starts at boot once enabled).
@@ -39,7 +39,7 @@ Settings: `INSTALL_DIR` (default `/opt/ericsson-bluforge`), `GUI_PORT` (default 
 The icon runs this script in an xterm. It:
 1. checks whether the server already answers on port 5480 (`is_up`, same Python snippet idea); if yes it just opens Firefox in a new window and exits;
 2. otherwise starts a background "watcher" that opens the browser as soon as the server answers, then runs `sudo python3 -u server.py --port 5480` **in the foreground of that window**; closing the window stops the service and all running jobs (the server handles the hang-up signal).
-**Known problem:** the `.desktop` file's paths point at `/home/lanforge/Desktop/EricssonBluForge/...`, which does not exist (the project lives under `Desktop/BluForge/EricssonBluForge`), so the icon would not work as it stands.
+**Fixed (code-guide item 21):** the `.desktop` file's `Exec`/`Icon` paths point at the real project folder (`Desktop/BluForge/Blucode`). Move the project and you must edit those two lines.
 
 ## `deploy/bluforge-bluez.sh` (installed as `bluforge-bluez`) - the BlueZ lifecycle tool
 Purpose: Candela may sell BluForge only if **BlueZ is installed by the end-user**. This tool removes it at staging and lets the end-user install it.

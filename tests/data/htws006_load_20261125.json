@@ -1,0 +1,410 @@
+{
+ "schema": 2,
+ "tool": {
+  "name": "BluForge",
+  "version": "1.3.0"
+ },
+ "summary": {
+  "test": "load",
+  "addr": "5C:35:89:B4:55:93",
+  "hci": 0,
+  "duration_s": 32.9,
+  "source": "tone",
+  "media": null,
+  "codec": "SBC",
+  "codec_detail": {
+   "freq": 44100,
+   "mode": "joint",
+   "blocks": 4,
+   "subbands": 4,
+   "bitpool_min": 2,
+   "bitpool_max": 53,
+   "bitrate_kbps_max": 771.8
+  },
+  "profile": "a2dp-sink",
+  "setup_ms": 102,
+  "active_pct": 99.9,
+  "transport_state_changes": 1,
+  "disconnects": 0,
+  "reconnect_ms": [],
+  "stream_restarts": 0,
+  "xruns": 0,
+  "xrun_seen": false,
+  "xruns_measured": false,
+  "sound_server": "pulse",
+  "internal_receiver": false,
+  "rssi": {
+   "min": 0,
+   "avg": 0.0,
+   "max": 0,
+   "p95": 0,
+   "n": 6
+  },
+  "link_quality": {
+   "min": 184,
+   "avg": 231.33,
+   "max": 255,
+   "p95": 255,
+   "n": 6
+  },
+  "tx_power": {
+   "min": 15,
+   "avg": 15.0,
+   "max": 15,
+   "p95": 15,
+   "n": 6
+  },
+  "tx_kbps": {
+   "min": 336.21,
+   "avg": 337.14,
+   "max": 337.91,
+   "p95": 337.91,
+   "n": 6
+  },
+  "done_kbps": {
+   "min": 335.23,
+   "avg": 337.14,
+   "max": 338.07,
+   "p95": 338.07,
+   "n": 6
+  },
+  "rx_kbps": {
+   "min": 0.0,
+   "avg": 0.03,
+   "max": 0.18,
+   "p95": 0.18,
+   "n": 6
+  },
+  "throughput_src": "hci-monitor (exact ACL bytes)",
+  "acl_integrity": {
+   "ok": true,
+   "frames": 4463,
+   "truncated": 0,
+   "unmatched_completions": 0,
+   "max_backlog_pkts": 0,
+   "notes": [],
+   "timing": {
+    "clock": "kernel",
+    "kernel_stamped": 4261,
+    "process_stamped": 0,
+    "orphan_fragments": 0,
+    "impossible_delays": 0,
+    "ok": true,
+    "notes": []
+   }
+  },
+  "link_delay": {
+   "delay_ms": {
+    "n": 2077,
+    "min": 5.876,
+    "avg": 12.263,
+    "p50": 10.75,
+    "p95": 22.65,
+    "p99": 32.65,
+    "max": 79.234
+   },
+   "jitter_ms": {
+    "avg": 5.568,
+    "p95": 13.55,
+    "max": 29.487,
+    "rfc3550": 7.539,
+    "n": 2076
+   },
+   "late": null,
+   "channels": [
+    {
+     "handle": 256,
+     "cid": 65,
+     "frames": 2077
+    }
+   ],
+   "bytes": 1271124,
+   "flush_events": 0,
+   "available": true,
+   "basis": "host-observed delivery time of each A2DP media packet: first ACL fragment handed to the controller -> controller reports the last fragment completed (kernel timestamps). Not the audio latency a listener hears: the host's audio buffer and the sink's own buffer and decoder are not included.",
+   "clock": "kernel",
+   "coexistence": {
+    "window_s": 30.66,
+    "le_reports": 0,
+    "le_scan": {
+     "enabled_s": 0.0,
+     "enabled_pct": 0.0,
+     "starts": 0
+    },
+    "le_adv": {
+     "enabled_s": 0.0,
+     "enabled_pct": 0.0,
+     "starts": 0
+    },
+    "le_connect": {
+     "enabled_s": 0.0,
+     "enabled_pct": 0.0,
+     "starts": 0
+    },
+    "inquiry": {
+     "enabled_s": 0.0,
+     "enabled_pct": 0.0,
+     "starts": 0
+    },
+    "warnings": []
+   },
+   "valid": true,
+   "notes": []
+  },
+  "loopback": null,
+  "sink_reported_delay_ms": null,
+  "stream_control": {
+   "counts": {
+    "host_start": 1
+   },
+   "events": [
+    {
+     "t_s": 0.5,
+     "from": "host",
+     "signal": "START"
+    }
+   ],
+   "events_total": 1,
+   "delay_reports_ms": null,
+   "stream_window_s": 30.16,
+   "suspended_s": 0.0,
+   "suspended_pct": 0.0
+  },
+  "pulse_sink_resumes": 0,
+  "stream_latency_setting_ms": 100,
+  "rssi_unit": "dB offset from the golden receive power range (BR/EDR Read RSSI; 0 = in range, not dBm)",
+  "avrcp_keys": {},
+  "avrcp_volume_changes": 0,
+  "avrcp_key_device": "/dev/input/event11",
+  "reconnect_failures": 0,
+  "afh": {
+   "reads": 2,
+   "enabled": true,
+   "channels_min": 20,
+   "channels_max": 20,
+   "last_map_hex": "8a30800000801400f83f",
+   "last_unused": [
+    0,
+    2,
+    4,
+    5,
+    6,
+    8,
+    9,
+    10,
+    11,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    48,
+    49,
+    51,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    78
+   ]
+  },
+  "role": "interference source",
+  "thresholds": {
+   "min_active_pct": 80.0,
+   "max_xruns": null,
+   "max_disconnects": null,
+   "min_rssi": null,
+   "max_delay_ms": null,
+   "max_jitter_ms": null
+  },
+  "acl_total": {
+   "seconds": 30.168,
+   "tx_bytes": 1271279,
+   "done_bytes": 1271279,
+   "rx_bytes": 118,
+   "avg_tx_kbps": 337.12,
+   "avg_done_kbps": 337.12,
+   "avg_rx_kbps": 0.03
+  },
+  "active_pct_sampled": 99.9,
+  "pass": true,
+  "fail_reasons": [],
+  "csv_sha256": "036c1d68ef96952ca438c9d4ca235db20b862d2b8b510a0b0f959ae22713c0b5",
+  "csv_rows": 6,
+  "saved_as": "/opt/ericsson-bluforge/logs/classic/20261125-160349_load_5C3589B45593",
+  "schema": 2,
+  "tool_version": "1.3.0",
+  "started_at": "2026-11-25T10:33:49+00:00",
+  "finished_at": "2026-11-25T10:34:22+00:00",
+  "host": "ct523c-ab1a",
+  "kernel": "7.2.10+"
+ },
+ "events": [
+  {
+   "t": 0.12,
+   "event": "ready",
+   "profile": "a2dp-sink",
+   "sink": "bluez_sink.5C_35_89_B4_55_93.a2dp_sink",
+   "ready_ms": 102,
+   "codec": "SBC"
+  },
+  {
+   "t": 0.55,
+   "event": "transport_state",
+   "state": "active"
+  },
+  {
+   "t": 5.53,
+   "event": "afh",
+   "channels": 20,
+   "enabled": true
+  },
+  {
+   "t": 20.61,
+   "event": "afh",
+   "channels": 20,
+   "enabled": true
+  }
+ ],
+ "samples": [
+  {
+   "t": 5.53,
+   "state": "active",
+   "rssi": 0,
+   "tx_power": 15,
+   "lq": 255,
+   "tx_kbps": 336.21,
+   "done_kbps": 335.23,
+   "rx_kbps": 0.01,
+   "xruns": 0,
+   "volume": 88,
+   "delay_avg_ms": 13.626,
+   "delay_p95_ms": 25.854,
+   "delay_max_ms": 79.234,
+   "jitter_ms": 5.875,
+   "delay_n": 343
+  },
+  {
+   "t": 10.56,
+   "state": "active",
+   "rssi": 0,
+   "tx_power": 15,
+   "lq": 255,
+   "tx_kbps": 337.35,
+   "done_kbps": 337.35,
+   "rx_kbps": 0.0,
+   "xruns": 0,
+   "volume": 88,
+   "delay_avg_ms": 12.427,
+   "delay_p95_ms": 22.224,
+   "delay_max_ms": 32.75,
+   "jitter_ms": 6.031,
+   "delay_n": 347
+  },
+  {
+   "t": 15.58,
+   "state": "active",
+   "rssi": 0,
+   "tx_power": 15,
+   "lq": 255,
+   "tx_kbps": 336.98,
+   "done_kbps": 337.96,
+   "rx_kbps": 0.0,
+   "xruns": 0,
+   "volume": 88,
+   "delay_avg_ms": 11.793,
+   "delay_p95_ms": 22.55,
+   "delay_max_ms": 36.585,
+   "jitter_ms": 5.476,
+   "delay_n": 347
+  },
+  {
+   "t": 20.61,
+   "state": "active",
+   "rssi": 0,
+   "tx_power": 15,
+   "lq": 255,
+   "tx_kbps": 337.29,
+   "done_kbps": 336.32,
+   "rx_kbps": 0.18,
+   "xruns": 0,
+   "volume": 88,
+   "delay_avg_ms": 11.339,
+   "delay_p95_ms": 21.627,
+   "delay_max_ms": 37.47,
+   "jitter_ms": 4.864,
+   "delay_n": 346
+  },
+  {
+   "t": 25.64,
+   "state": "active",
+   "rssi": 0,
+   "tx_power": 15,
+   "lq": 184,
+   "tx_kbps": 337.91,
+   "done_kbps": 337.91,
+   "rx_kbps": 0.0,
+   "xruns": 0,
+   "volume": 88,
+   "delay_avg_ms": 11.811,
+   "delay_p95_ms": 21.836,
+   "delay_max_ms": 40.263,
+   "jitter_ms": 5.101,
+   "delay_n": 347
+  },
+  {
+   "t": 30.66,
+   "state": "active",
+   "rssi": 0,
+   "tx_power": 15,
+   "lq": 184,
+   "tx_kbps": 337.1,
+   "done_kbps": 338.07,
+   "rx_kbps": 0.0,
+   "xruns": 0,
+   "volume": 88,
+   "delay_avg_ms": 12.613,
+   "delay_p95_ms": 24.611,
+   "delay_max_ms": 40.631,
+   "jitter_ms": 6.081,
+   "delay_n": 346
+  }
+ ]
+}

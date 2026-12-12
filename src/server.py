@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-server.py - Web GUI backend for the Ericsson BLE demo on this LANforge unit.
+server.py - Web GUI backend for BluForge (Bluetooth test service) on this LANforge unit.
 
 Thin control plane over bluforge_cli.py: reads capabilities, starts/stops
 `adv` / `interfere` / `sniff` jobs as separate managed child processes (one
@@ -49,11 +49,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 from hci_raw import detect_hci_indices
+import bluforge_report
 import bt_traffic
 import cluster as clustermod
 from cluster import LOCAL_HEADER
 
 CLUSTER = None         # set in main(): a cluster.Cluster when this server should also show its resources' radios
+import conf_catalog
+import conf_runner
+import conf_ts_import
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CLI = os.path.join(HERE, "bluforge_cli.py")
@@ -61,7 +65,14 @@ CLASSIC = os.path.join(HERE, "bluforge_classic.py")
 RESULTS_DIR = os.path.join(os.environ.get("BLUFORGE_LOGS") or os.path.join(os.path.dirname(HERE), "logs"), "classic")
 CAPTURE_DIR = os.path.join(os.environ.get("BLUFORGE_LOGS") or os.path.join(os.path.dirname(HERE), "logs"), "captures")
 BLE_KINDS = ("adv", "interfere", "sniff")
-CLASSIC_JOB_KINDS = ("c_a2dp", "c_load", "c_traffic", "c_avrcp_watch", "c_cycle", "c_hfp")
+OPERATOR_KINDS = ("c_conformance", "c_hfp", "c_avrcp_watch")      # jobs that read operator answers on stdin
+CLASSIC_JOB_KINDS = ("c_a2dp", "c_load", "c_traffic", "c_avrcp_watch", "c_cycle", "c_hfp", "c_conformance")
+CONF_DIR = os.path.join(os.path.dirname(RESULTS_DIR), "conformance")
+CONF_FOLDER_RE = re.compile(r"^\d{8}-\d{6}_[0-9A-F]{12}$")
+CONF_FILES = {"report.html": "text/html; charset=utf-8", "report.json": "application/json",
+              "testcases.csv": "text/csv", "trace.btsnoop": "application/octet-stream"}
+PROMPT_ID_RE = re.compile(r"^p\d{1,4}$")
+ANSWER_RE = re.compile(r"^[a-z][a-z ]{0,19}$")
 ADDR_RE = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 STATIC_DIR = os.path.join(HERE, "static")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -232,6 +243,8 @@ class Jobs:
             try:
                 job.proc = subprocess.Popen(
                     argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    # jobs that take operator answers (OPERATOR_KINDS) read stdin; the others get /dev/null
+                    stdin=subprocess.PIPE if kind in OPERATOR_KINDS else subprocess.DEVNULL,
                     text=True, bufsize=1, start_new_session=True, env=env)
             except Exception as e:
                 return False, "failed to start: %s" % e, None
@@ -281,6 +294,23 @@ class Jobs:
             if self.by_dev.get(job.dev) == job.id:
                 del self.by_dev[job.dev]
         self.publish({"type": "status", "event": "finished", "job": job.status(), "ts": time.time()})
+
+    def answer(self, job_id, prompt_id, answer):
+        """Pass an operator's answer to a running conformance job (one JSON line on its stdin)."""
+        with self.lock:
+            job = self.jobs.get(job_id)
+        if job is None or job.kind not in OPERATOR_KINDS:
+            return False, "no such job taking operator answers: %r" % job_id
+        if job.proc.poll() is not None or job.proc.stdin is None:
+            return False, "the job has finished"
+        try:
+            job.proc.stdin.write(json.dumps({"prompt": prompt_id, "answer": answer}) + "\n")
+            job.proc.stdin.flush()
+        except (OSError, ValueError) as e:
+            return False, "could not deliver the answer: %s" % e
+        self.publish({"type": "line", "job_id": job.id, "dev": job.dev, "nobacklog": True,
+                      "text": "[*] operator answered %s: %s" % (prompt_id, answer)})
+        return True, "delivered"
 
     def stop(self, job_id, timeout=5.0):
         with self.lock:
@@ -585,8 +615,14 @@ def _source(v):
         path = v[5:]
         exts = (".wav", ".mp3", ".mp2", ".mpga", ".mpeg", ".mpg", ".m4a", ".aac", ".flac", ".ogg", ".oga", ".opus",
                 ".wma", ".aif", ".aiff", ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".3gp", ".amr")
-        if not (os.path.isabs(path) and path.lower().endswith(exts) and os.path.isfile(path)):
-            raise ValueError("audio file must be an existing absolute path ending in " + " ".join(exts))
+        if not os.path.isabs(path):
+            raise ValueError("the audio file path must be absolute (start with /)")
+        if not path.lower().endswith(exts):
+            raise ValueError("the audio file must end in " + " ".join(exts))
+        if not os.path.isfile(path):
+            # the file is opened by the unit that owns the radio: on a manager page that is the resource, not the machine the browser is on
+            raise ValueError("no audio file %s on %s: the path must exist on the unit that owns the radio, not on your own computer"
+                             % (path, socket.gethostname()))
         return v
     raise ValueError("source must be tone, sweep, noise or file:/abs/path/audio")
 
@@ -596,6 +632,9 @@ def _classic_base(dev):
     if AUDIO_USER["name"]:
         a += ["--audio-user", AUDIO_USER["name"]]
     return a
+
+
+SAFE_NOTE = re.compile(r"[A-Za-z0-9 .,:;()+/#_-]{1,120}")
 
 
 def build_classic_argv(name, dev, p):
@@ -662,6 +701,7 @@ def build_classic_argv(name, dev, p):
             a += ["--codec", codec]
         _opt(a, "--interval", _num(p.get("interval"), "interval", 1, 60, cast=float))
         _opt(a, "--latency", _num(p.get("latency"), "stream latency ms", 10, 2000))
+        _opt(a, "--level", _num(p.get("level"), "audio level %", 1, 100))
         _opt(a, "--min-active-pct", _num(p.get("min_active_pct"), "min active %", 0, 100, cast=float))
         _opt(a, "--max-xruns", _num(p.get("max_xruns"), "max xruns", 0, 100000))
         _opt(a, "--max-disconnects", _num(p.get("max_disconnects"), "max disconnects", 0, 1000))
@@ -670,6 +710,14 @@ def build_classic_argv(name, dev, p):
         _opt(a, "--max-jitter-ms", _num(p.get("max_jitter_ms"), "max jitter ms", 0.1, 10000, cast=float))
         _flag(a, "--reconnect", p.get("reconnect"))
         _flag(a, "--disconnect-after", p.get("disconnect_after"))
+        _opt(a, "--runs", _num(p.get("runs"), "runs", 1, 10))
+        _opt(a, "--distance-m", _num(p.get("distance_m"), "distance m", 0, 1000, cast=float))
+        for key, flag in (("dut_firmware", "--dut-firmware"), ("setup_note", "--setup-note")):
+            v = str(p.get(key) or "").strip()
+            if v:
+                if not SAFE_NOTE.fullmatch(v):
+                    raise ValueError("%s: up to 120 letters, digits, spaces and . , : ; ( ) + / # _ -" % key.replace("_", " "))
+                a += [flag, v]
         return a
     if name == "c_load":
         # realistic Bluetooth Classic interference: an unattended, never-give-up A2DP stream to a real sink
@@ -680,6 +728,7 @@ def build_classic_argv(name, dev, p):
             if not re.fullmatch(r"[a-z0-9_]{2,16}", codec):
                 raise ValueError("bad codec name")
             a += ["--codec", codec]
+        _opt(a, "--latency", _num(p.get("latency"), "latency ms", 20, 2000))
         _opt(a, "--interval", _num(p.get("interval"), "interval", 1, 60, cast=float))
         _opt(a, "--latency", _num(p.get("latency"), "stream latency ms", 10, 2000))
         _opt(a, "--min-active-pct", _num(p.get("min_active_pct"), "min active %", 0, 100, cast=float))
@@ -697,22 +746,55 @@ def build_classic_argv(name, dev, p):
         return a
     if name == "c_avrcp_watch":
         exp = str(p.get("expect") or "")
-        if exp and not re.fullmatch(r"[A-Za-z,]{1,120}", exp):
+        if exp and not re.fullmatch(r"[A-Za-z_,]{1,200}", exp):
             raise ValueError("expect must be a comma list of key names")
         a += ["avrcp-watch", _addr(p), "-t", str(_num(p.get("duration"), "duration", 5, 3600, default=120))]
         _opt(a, "--expect", exp)
+        if p.get("operator") == "gui":
+            a += ["--operator", "gui"]
         return a
     if name == "c_hfp":
         scenario = p.get("scenario", "call")
         if scenario not in ("slc", "sco", "call"):
             raise ValueError("scenario must be slc, sco or call")
         a += ["hfp", _addr(p), "--scenario", scenario, "-t", str(_num(p.get("duration"), "duration", 5, 3600, default=20))]
+        _opt(a, "--level", _num(p.get("level"), "audio level %", 1, 100))
+        hcodec = p.get("codec") or "auto"
+        if hcodec not in ("auto", "cvsd", "msbc"):
+            raise ValueError("voice codec must be auto, cvsd or msbc")
+        if hcodec != "auto":
+            a += ["--codec", hcodec]
         number = str(p.get("number") or "")
         if number:
             if not re.fullmatch(r"\+?[0-9]{3,20}", number):
                 raise ValueError("caller number must be digits (optional leading +)")
             a += ["--number", number]
         _opt(a, "--ring-timeout", _num(p.get("ring_timeout"), "ring timeout", 3, 120))
+        if p.get("operator") == "gui":
+            a += ["--operator", "gui"]
+        return a
+    if name == "c_conformance":
+        a += ["conformance", _addr(p)]
+        procs = p.get("procedures") or []
+        if not isinstance(procs, list) or any(x not in conf_runner.ORDER for x in procs):
+            raise ValueError("procedures must be a list of: " + ", ".join(conf_runner.ORDER))
+        if procs:
+            a += ["--procedures", ",".join(procs)]
+        a += ["--operator", _choice(p.get("operator"), "operator", ("gui", "none"), default="gui")]
+        decl = p.get("declare")
+        decl = {} if decl is None else decl
+        if not isinstance(decl, dict):
+            raise ValueError("declare must be an object")
+        for k, v in decl.items():
+            if k not in ("dut_can_connect", "dut_can_disconnect", "listener", "mono"):
+                raise ValueError("unknown DUT profile key %r" % k)
+            if v is None:
+                continue
+            if not isinstance(v, bool):
+                raise ValueError("DUT profile value for %s must be true, false or null" % k)
+            a += ["--declare", "%s=%s" % (k, "yes" if v else "no")]
+        _flag(a, "--no-trace", p.get("no_trace") is True)
+        _opt(a, "--latency", _num(p.get("latency"), "latency ms", 20, 2000))
         return a
     if name == "c_cycle":
         a += ["cycle", _addr(p), "-n", str(_num(p.get("count"), "cycles", 1, 1000, default=10))]
@@ -725,7 +807,7 @@ def build_classic_argv(name, dev, p):
 # one-shot actions that cannot disturb a running stream/cycle/watch job
 SAFE_DURING_JOB = ("info", "devices", "adapter", "avrcp-player", "avrcp-volume")
 ACTION_TIMEOUT = {"interrogate": 150, "scan": 150, "pair": 120, "connect": 120, "disconnect": 40, "remove": 30,
-                  "link-local": 150}
+                  "link-local": 150, "avrcp-volume": 120}
 
 
 def run_classic_action(dev, action, params):
@@ -801,6 +883,9 @@ def classic_preflight():
 
 
 SAFE_FILE = re.compile(r"^[A-Za-z0-9_.-]+\.(json|csv)$")
+REPORT_FILE = re.compile(r"^((?:\d+__)?[A-Za-z0-9_.-]{1,160})\.(html|pdf)$")     # '<result base>.html|pdf', '<unit base>__' first for a resource
+COMPARE_PATH = re.compile(r"^/api/classic/compare/((?:\d+__)?[A-Za-z0-9_.-]{1,160})/((?:\d+__)?[A-Za-z0-9_.-]{1,160})\.(html|pdf)$")   # two A2DP test series, before / after
+RESULT_MAX_BYTES = 64 * 1024 * 1024
 SAFE_CAPTURE = re.compile(r"^[A-Za-z0-9_.-]+\.pcap$")
 CAPTURE_HCI = re.compile(r"_blesniff_hci(\d+)")
 
@@ -856,6 +941,30 @@ def classic_results(limit=40):
                     "hci": sm.get("hci"), "pass": sm.get("pass"), "duration_s": sm.get("duration_s"),
                     "fail_reasons": sm.get("fail_reasons", []), "summary": sm})
     return out
+
+
+def conformance_catalog():
+    """Catalogue for the GUI: procedures, every SIG test case, coverage counts, locally imported test suites."""
+    titles = conf_ts_import.load()
+    if titles:
+        conf_catalog.merge_imported(titles)
+    return {"version": conf_catalog.CATALOG_VERSION, "disclaimer": conf_catalog.DISCLAIMER,
+            "order": conf_runner.ORDER,
+            "procedures": {k: dict(v, testcases=conf_catalog.tests_for_procedure(k))
+                           for k, v in conf_catalog.PROCEDURES.items()},
+            "testcases": sorted(({k: e[k] for k in ("id", "group", "kind", "mapping", "coverage", "automation", "procedures",
+                                                    "ts_title", "reason", "note")}
+                                 for e in conf_catalog.CATALOG.values()), key=lambda e: e["id"]),
+            "groups": conf_catalog.GROUPS, "summary": conf_catalog.summary(),
+            "test_suites": conf_catalog.TEST_SUITES, "imported": conf_ts_import.load_meta()}
+
+
+def conformance_file(folder, name):
+    """(path, content type) of one file of a conformance run, or None. Only known names in well-formed folders."""
+    if not CONF_FOLDER_RE.match(folder or "") or name not in CONF_FILES:
+        return None
+    full = os.path.join(CONF_DIR, folder, name)
+    return (full, CONF_FILES[name]) if os.path.isfile(full) else None
 
 
 # ---------------------------------------------------------------- capabilities cache
@@ -1056,6 +1165,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_static("app.js", "application/javascript; charset=utf-8")
         elif path == "/classic.js":
             self._send_static("classic.js", "application/javascript; charset=utf-8")
+        elif path == "/conformance.js":
+            self._send_static("conformance.js", "application/javascript; charset=utf-8")
         elif path.startswith("/assets/"):
             name = os.path.basename(path)
             ctype = "image/svg+xml" if name.endswith(".svg") else \
@@ -1084,6 +1195,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/classic/results":
             res = classic_results()
             self._send(200, {"results": cluster_safe(CLUSTER.merge_results, res, res) if merged else res})
+        elif path.startswith("/api/classic/report/"):
+            self._classic_report(path, merged)
+        elif path.startswith("/api/classic/compare/"):
+            self._classic_compare(path, merged)
         elif path.startswith("/api/classic/result/"):
             name = os.path.basename(path)
             if merged:
@@ -1109,6 +1224,25 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif path == "/api/conformance/catalog":
+            self._send(200, conformance_catalog())
+        elif path.startswith("/api/conformance/run/"):
+            parts = path.split("/")
+            hit = conformance_file(parts[4], parts[5]) if len(parts) == 6 else None
+            if hit is None:
+                return self._send(404, {"error": "no such report file"})
+            with open(hit[0], "rb") as f:
+                body = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", hit[1])
+            if not parts[5].endswith(".html"):
+                self.send_header("Content-Disposition", 'attachment; filename="%s_%s"' % (parts[4], parts[5]))
+            else:
+                # the report is our own static page: no scripts needed, so forbid them outright
+                self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif path == "/api/health":
             self._send(200, health_report(detail=True))
         elif path == "/api/bluez/status":
@@ -1125,6 +1259,81 @@ class Handler(BaseHTTPRequestHandler):
             self._stream(live="live=1" in self.path.partition("?")[2].split("&"), merged=merged)
         else:
             self._send(404, {"error": "not found"})
+
+    def _read_result(self, name, merged):
+        """(status, bytes) of a saved Classic result file of this unit, or of a resource when the name is '<unit base>__<file>'."""
+        if merged:
+            got = cluster_safe(CLUSTER.fetch_result, None, name)
+            if got is not None:
+                return got[0], got[2]
+        full = os.path.join(RESULTS_DIR, name)
+        if not SAFE_FILE.match(name) or not os.path.isfile(full):
+            return 404, b""
+        if os.path.getsize(full) > RESULT_MAX_BYTES:
+            return 413, b""
+        with open(full, "rb") as f:
+            return 200, f.read()
+
+    def _classic_report(self, path, merged):
+        """A downloadable report (HTML or PDF) of a saved A2DP result. It is built here, from the result file (fetched from the
+        resource that ran the test when needed), so a manager can serve a report of a resource without that resource changing."""
+        m = REPORT_FILE.match(os.path.basename(path))
+        if not m:
+            return self._send(404, {"error": "no such report"})
+        base, fmt = m.group(1), m.group(2)
+        st, jbytes = self._read_result(base + ".json", merged)
+        if st != 200:
+            return self._send(404 if st == 404 else 502 if st == 502 else st,
+                              {"error": "no such result" if st == 404 else "the result could not be read (status %d)" % st})
+        st, cbytes = self._read_result(base + ".csv", merged)
+        try:
+            body, ctype, fname = bluforge_report.make(jbytes, cbytes if st == 200 else None, fmt,
+                                                      source_name=re.sub(r"^\d+__", "", base) + ".json")
+        except bluforge_report.ReportError as e:
+            return self._send(422, {"error": str(e)})
+        except Exception as e:                                       # a result of a shape nobody foresaw must not take the page down
+            print("[!] report %s: %s" % (base, e), file=sys.stderr, flush=True)
+            return self._send(500, {"error": "the report could not be built (%s)" % e})
+        self._send_report(body, ctype, fname, fmt)
+
+    def _classic_compare(self, path, merged):
+        """Before/after comparison of two A2DP test series: /api/classic/compare/<series A>/<series B>.html|pdf."""
+        m = COMPARE_PATH.match(path)
+        if not m:
+            return self._send(404, {"error": "no such comparison (use /api/classic/compare/<series A>/<series B>.html or .pdf)"})
+        bases, fmt = (m.group(1), m.group(2)), m.group(3)
+        got = []
+        for base in bases:
+            st, jbytes = self._read_result(base + ".json", merged)
+            if st != 200:
+                return self._send(404 if st == 404 else 502 if st == 502 else st,
+                                  {"error": "no such result: %s" % base if st == 404 else "the result could not be read (status %d)" % st})
+            got.append(jbytes)
+        try:
+            body, ctype, fname = bluforge_report.make_compare(got[0], got[1], fmt,
+                                                              names=tuple(re.sub(r"^\d+__", "", b) + ".json" for b in bases))
+        except bluforge_report.ReportError as e:
+            return self._send(422, {"error": str(e)})
+        except Exception as e:
+            print("[!] compare %s / %s: %s" % (bases[0], bases[1], e), file=sys.stderr, flush=True)
+            return self._send(500, {"error": "the comparison could not be built (%s)" % e})
+        self._send_report(body, ctype, fname, fmt)
+
+    def _send_report(self, body, ctype, fname, fmt):
+        attach = fmt == "pdf" or "download=1" in self.path
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Disposition", '%s; filename="%s"' % ("attachment" if attach else "inline", fname))
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if fmt == "html":
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except Exception:
+            pass
 
     def _send_capture(self, name, merged):
         """Download one sniff capture (.pcap). Also fine while the job is still writing it: the file always ends on a whole record."""
@@ -1233,6 +1442,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"ok": False, "error": "dev must be an hci index"})
             code, res = run_classic_action(dev, str(body.get("action")), body.get("params") or {})
             self._send(code, res)
+        elif path == "/api/conformance/answer":
+            pid, ans = str(body.get("prompt") or ""), str(body.get("answer") or "")
+            if not PROMPT_ID_RE.match(pid) or not ANSWER_RE.match(ans):
+                return self._send(400, {"ok": False, "error": "bad prompt id or answer"})
+            ok, msg = JOBS.answer(str(body.get("job_id") or ""), pid, ans)
+            self._send(200 if ok else 409, {"ok": ok, "msg": msg})
         elif path == "/api/stop":
             job_id = body.get("job_id")
             ok, msg = JOBS.stop(job_id)

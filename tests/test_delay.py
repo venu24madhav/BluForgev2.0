@@ -699,9 +699,13 @@ class FakeMeter:
 
     activity = None
     avdtp = None
+    start_rep = None
 
     def activity_report(self):
         return self.activity
+
+    def start_report(self, handles=None):
+        return self.start_rep
 
     def avdtp_report(self, handles=None):
         return self.avdtp
@@ -724,13 +728,13 @@ class FakeLinkPair:
         return {"packets_sent": 400, "matched": 398, "lost": 2, "loss_pct": 0.5, "delay_ms": {"avg": 12.5}}
 
 
-def fake_module(report=None, interval=None, integ=None, meter_open_fails=(), activity=None, avdtp=None):
+def fake_module(report=None, interval=None, integ=None, meter_open_fails=(), activity=None, avdtp=None, start=None):
     class M(FakeMeter):
         def open(self):
             if self.hci in meter_open_fails:
                 raise OSError("no monitor")
             return self
-    M.report, M.interval, M.activity, M.avdtp = report, interval, activity, avdtp
+    M.report, M.interval, M.activity, M.avdtp, M.start_rep = report, interval, activity, avdtp, start
     if integ is not None:
         M.integ = integ
     return types.SimpleNamespace(AclMeter=M, rates_for=m.rates_for, LinkPair=FakeLinkPair)

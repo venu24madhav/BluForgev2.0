@@ -835,3 +835,23 @@ Ordered roughly by how likely a user is to see them. "Verified" means I read bot
 Good practices worth keeping: all dynamic text goes through `textContent` (no HTML injection from device names);
 signatures (`sig`, `devSig`, `jobsSig`) prevent needless DOM rebuilds so buttons are not replaced while you click them;
 the server independently re-validates every parameter and enforces reservation/busy rules, so the JS is not the only gate.
+
+
+---
+
+## Update 2026-11-25: a shorter live panel
+
+The line numbers above describe the tab before this change. What changed in "Live metrics":
+
+- **Headline first.** Four tiles (`c_hs` Stream, `c_hd` Link delay, `c_hj` Link jitter, `c_hr` Signal) and one plain sentence (`c_h_note`) show the link
+  as it is in the last interval. The tile text is built by `headlineFor(sample, active, total)` (pure: sample in, text and colour out) and written by
+  `applyHeadline()` / `setTile()`. It states facts, never a verdict on delay or jitter, because no universal limit exists for them; only the Signal tile
+  is coloured, because "inside / below the controller's normal range" is an objective statement (0 dB offset or less).
+- **Two charts** in view: link delay (`c_ch_dly`) and the signal (`c_ch_rssi`). They share one time axis, so a weak-signal stretch can be seen next to the
+  slow packets it goes with.
+- **Everything else is folded** into `<details id="c_more">` (closed at start): the 13 numbers of the old grid (`c_live` and its `c_l_*` cells), the
+  throughput chart `c_ch_kbps` and the jitter chart `c_ch_jit`. The cells keep updating while it is closed; opening it fires a `toggle` event that calls
+  `drawAll()`, so the charts are drawn at their real width.
+- `resetLive()` shows "starting" in the tiles; the `finished` status writes the run summary line into `c_h_note`.
+- `tests/test_gui.py` guards the page: no duplicate ids, every id the scripts ask for exists, the HTML is well formed, the headline is outside the fold and
+  the details inside it, and the delay and jitter tiles are never coloured or judged.

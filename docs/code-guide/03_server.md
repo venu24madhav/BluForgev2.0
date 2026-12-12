@@ -50,7 +50,7 @@ Key design facts (all explained in detail below):
 * **There is no login of any kind.** See section 8.
 
 Who starts this file: `desktop/start-and-open.sh` (a desktop icon that runs it as root in a terminal
-window), `deploy/ericsson-bluforge.service` (a systemd unit, `User=root`, only passes `--port`), or you,
+window), `deploy/bluforge.service` (a systemd unit, `User=root`, only passes `--port`), or you,
 by hand: `sudo python3 src/server.py --port 5480`.
 
 ---
@@ -823,7 +823,7 @@ branch by path (see the route table, section 5):
    the standard `ThreadingHTTPServer` already sets it to `True` (I checked on Python 3.12.7), so this line is
    redundant, though harmless.
 6. **Banner** (904-908): tries `socket.gethostbyname(socket.gethostname())` for a friendly IP (falls back to
-   `--host`) and prints `[+] Ericsson BLE demo GUI on http://<host>:<port>  (try http://<ip>:<port>)`. The IP
+   `--host`) and prints `[+] BluForge GUI listening on <host>:<port>` and the URL with the token. The IP
    found this way can be a loopback-ish address like 127.0.1.1 on some systems.
 7. **Warm-up** (909): a daemon thread runs `get_caps()` once so the first page load is fast.
 8. **Serve** (910-914): `srv.serve_forever()` runs until interrupted. **SIGINT / Ctrl-C** raises
@@ -1021,7 +1021,7 @@ or something I could not run, because I was not allowed to start the server or t
 26. `srv.daemon_threads = True` (903) is redundant on current Python; its comment describes the base class
     default, not `ThreadingHTTPServer`'s.
 27. The module docstring is stale: mentions "hci0-7", "8 BE200 controllers", only three BLE tools, and
-    `gui.html` (lines 5-10, 22). The start-up banner says "Ericsson BLE demo GUI" (908).
+    `gui.html` (lines 5-10, 22). The start-up banner says "BluForge GUI listening on ...".
 28. `BLUEZ_JOB` is changed by two threads (the request thread and the install thread) with `BLUEZ_LOCK` used
     only for the start check. In practice the install thread only writes after `running` was set, so it works,
     but the lock does not cover everything.

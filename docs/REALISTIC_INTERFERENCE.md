@@ -87,8 +87,9 @@ over the air to another radio of the same unit.
 Bluetooth audio can be owned by PipeWire (WirePlumber) or by real PulseAudio. The engine now uses whichever one holds
 the device's audio card (PipeWire first, then PulseAudio). On this unit the desktop user's PulseAudio owns it, so the
 PipeWire-only engine found "no audio card" for any device. Differences on PulseAudio:
-* the realistic stream (`load`) works; **the A2DP test is refused** because audio underruns are counted with `pw-top`
-  (PipeWire only) and PulseAudio cannot report them. Results record `sound_server` and `xruns_measured`.
+* the realistic stream (`load`) works; **the A2DP test runs but cannot count underruns** (they are counted with `pw-top`, PipeWire only):
+  it says so, shows them as "not measured" and leaves them out of the verdict (it was refused until 2026-11-25). Results record
+  `sound_server`, `xruns_measured` and `not_measured`.
 * right after a fresh pairing BlueZ's own profile auto-connect can lose a race ("Device or resource busy") and the
   card never appears; the job now does one clean disconnect/reconnect before giving up.
 * **An internal receiver on PulseAudio is suspended by its own receiving radio about every 5 s** (measured on resource 1.2, PulseAudio

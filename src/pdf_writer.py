@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""A small PDF writer for BluForge reports. Standard library only (zlib compresses the page streams).
+
+A4 pages, the three standard fonts every PDF viewer has (Helvetica, Helvetica-Bold, Courier: nothing is embedded),
+text, lines, rectangles, polylines, and a simple page flow: wrapped paragraphs, bullet lists, tables with a repeating
+header row, banners and line charts. Text is written in WinAnsi (cp1252); a character that encoding lacks is replaced by
+a plain-ASCII stand-in (for example ">=" for the "greater or equal" sign) so nothing ever shows as a wrong glyph.
+
+Coordinates in the public methods are in points, measured from the TOP-LEFT corner of the page (PDF itself counts from the
+bottom-left; this module converts).
+"""
+import datetime
+import hashlib
+import math
+import zlib
+
+PAGE_W, PAGE_H = 595.28, 841.89          # A4, in points (1 pt = 1/72 inch)
+
+# Glyph widths in 1/1000 em from Adobe's Helvetica and Helvetica-Bold AFM files: WinAnsi codes 32..126, then a few extras.
+_HELV = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556,
+         556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833,
+         722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556,
+         556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334,
+         260, 334, 584]
+_HELV_X = {133: 1000, 145: 222, 146: 222, 147: 333, 148: 333, 149: 350, 150: 556, 151: 1000, 153: 1000, 169: 737, 174: 737,
+           176: 400, 177: 584, 181: 556, 183: 278, 215: 584, 160: 278}
+_BOLD = [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556,
+         556, 556, 556, 333, 333, 584, 584, 584, 611, 975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833,
+         722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556, 333, 556, 611, 556, 611,
+         556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611, 611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389,
+         280, 389, 584]
+_BOLD_X = {133: 1000, 145: 278, 146: 278, 147: 500, 148: 500, 149: 350, 150: 556, 151: 1000, 153: 1000, 169: 737, 174: 737,
+           176: 400, 177: 584, 181: 611, 183: 278, 215: 584, 160: 278}
+
+
+def _table(base, extra):
+    t = {32 + i: w for i, w in enumerate(base)}
+    t.update(extra)
+    return t
+
+
+_WIDTHS = {False: _table(_HELV, _HELV_X), True: _table(_BOLD, _BOLD_X)}
+_MONO = 600
+_DEFAULT = {False: 556, True: 611}
+
+# Characters WinAnsi lacks, and plain stand-ins for them.
+_STAND_IN = {"≥": ">=", "≤": "<=", "→": "->", "←": "<-", "≈": "~", "−": "-", "‑": "-",
+             " ": " ", " ": " ", " ": " ", " ": " ", " ": " ", "Δ": "delta ", "≠": "!=",
+             "✓": "OK", "✗": "x", "μ": "µ", "\t": "    ", "•": "•"}
+
+
+def encode_text(s):
+    """str -> WinAnsi bytes. Unknown characters become '?', control characters vanish."""
+    out = bytearray()
+    for ch in str(s):
+        ch = _STAND_IN.get(ch, ch)
+        for c in ch:
+            if c in ("\n", "\r"):
+                out.append(32)
+                continue
+            try:
+                b = c.encode("cp1252")
+            except UnicodeEncodeError:
+                b = b"?"
+            if b[0] < 32:
+                continue
+            out += b
+    return bytes(out)
+
+
+def text_width(s, size=10.0, bold=False, mono=False):
+    """Width in points of `s` set in the chosen font at `size`."""
+    b = encode_text(s)
+    if mono:
+        return len(b) * _MONO * size / 1000.0
+    t, d = _WIDTHS[bold], _DEFAULT[bold]
+    return sum(t.get(c, d) for c in b) * size / 1000.0
+
+
+def wrap_text(s, width, size=10.0, bold=False, mono=False):
+    """Greedy word wrap of `s` into lines no wider than `width` points. Explicit newlines are kept; a single word wider than the
+    line (a hash, a path) is broken between characters."""
+    lines = []
+    for para in str(s).split("\n"):
+        cur = ""
+        for word in para.split(" "):
+            cand = word if not cur else cur + " " + word
+            if text_width(cand, size, bold, mono) <= width:
+                cur = cand
+                continue
+            if cur:
+                lines.append(cur)
+                cur = ""
+            while text_width(word, size, bold, mono) > width and len(word) > 1:
+                n = len(word)
+                while n > 1 and text_width(word[:n], size, bold, mono) > width:
+                    n -= 1
+                lines.append(word[:n])
+                word = word[n:]
+            cur = word
+        lines.append(cur)
+    return lines or [""]
+
+
+def _pdf_string(b):
+    out = ["("]
+    for c in b:
+        if c in (0x28, 0x29, 0x5C):
+            out.append("\\" + chr(c))
+        elif 32 <= c <= 126:
+            out.append(chr(c))
+        else:
+            out.append("\\%03o" % c)
+    out.append(")")
+    return "".join(out)
+
+
+def _utf16_hex(s):
+    return "<FEFF" + str(s).encode("utf-16-be").hex().upper() + ">"
+
+
+def rgb(c):
+    """'#rrggbb' or an (r, g, b) tuple of 0..1 floats -> (r, g, b)."""
+    if isinstance(c, str):
+        c = c.lstrip("#")
+        return tuple(int(c[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    return tuple(c)
+
+
+def nice_ticks(lo, hi, n=5):
+    """About `n` round tick values covering [lo, hi]. Returns (ticks, lo_axis, hi_axis)."""
+    if hi < lo:
+        lo, hi = hi, lo
+    if hi == lo:
+        hi = lo + (abs(lo) * 0.1 if lo else 1.0)
+    span = hi - lo
+    raw = span / max(1, n)
+    mag = 10 ** int(math.floor(math.log10(raw)))
+    for m in (1, 2, 2.5, 5, 10):
+        step = m * mag
+        if span / step <= n + 0.5:
+            break
+    start = math.floor(lo / step) * step
+    end = math.ceil(hi / step) * step
+    ticks, v = [], start
+    while v <= end + step * 1e-9:
+        ticks.append(round(v, 10))
+        v += step
+    return ticks, ticks[0], ticks[-1]
+
+
+def fmt_tick(v):
+    return ("%g" % round(v, 6)) if abs(v) < 1e6 else "%.3g" % v
+
+
+STATUS_COLORS = {"pass": "#1a7f37", "fail": "#cf222e", "warn": "#9a6700", "info": "#57606a", "nm": "#6639ba", "na": "#8c959f",
+                 "invalid": "#cf222e"}
+
+
+class Pdf:
+    """One document. Use the flow methods (heading, paragraph, table, chart, ...) and call save() for the bytes."""
+
+    LEFT, RIGHT, TOP, BOTTOM = 42.0, 42.0, 46.0, 52.0
+
+    def __init__(self, title, subject="", footer=""):
+        self.title, self.subject, self.footer_text = title, subject, footer
+        self.pages = []
+        self.y = self.TOP
+        self.add_page()
+
+    # ------------------------------------------------------------------ geometry
+    @property
+    def width(self):
+        return PAGE_W - self.LEFT - self.RIGHT
+
+    def add_page(self):
+        self.pages.append([])
+        self.y = self.TOP
+
+    def need(self, h):
+        """Start a new page unless `h` points still fit on this one."""
+        if self.y + h > PAGE_H - self.BOTTOM:
+            self.add_page()
+
+    def space(self, h):
+        self.y += h
+
+    def _op(self, s):
+        self.pages[-1].append(s)
+
+    # ------------------------------------------------------------------ primitives (absolute, y from the top)
+    def text(self, x, y, s, size=9.0, bold=False, mono=False, color="#1f2328"):
+        """`y` is the text baseline."""
+        r, g, b = rgb(color)
+        font = "F3" if mono else ("F2" if bold else "F1")
+        self._op("BT /%s %.2f Tf %.3f %.3f %.3f rg %.2f %.2f Td %s Tj ET" % (
+            font, size, r, g, b, x, PAGE_H - y, _pdf_string(encode_text(s))))
+
+    def line(self, x1, y1, x2, y2, width=0.5, color="#d0d7de", dash=None):
+        r, g, b = rgb(color)
+        d = "[%s] 0 d " % " ".join("%g" % v for v in dash) if dash else "[] 0 d "
+        self._op("q %s%.3f %.3f %.3f RG %.2f w %.2f %.2f m %.2f %.2f l S Q" % (d, r, g, b, width, x1, PAGE_H - y1, x2, PAGE_H - y2))
+
+    def rect(self, x, y, w, h, fill=None, stroke=None, width=0.5):
+        """`y` is the top edge."""
+        ops = []
+        if fill is not None:
+            r, g, b = rgb(fill)
+            ops.append("%.3f %.3f %.3f rg" % (r, g, b))
+        if stroke is not None:
+            r, g, b = rgb(stroke)
+            ops.append("%.3f %.3f %.3f RG %.2f w" % (r, g, b, width))
+        if not ops:
+            return
+        paint = "B" if (fill is not None and stroke is not None) else ("f" if fill is not None else "S")
+        self._op("q %s %.2f %.2f %.2f %.2f re %s Q" % (" ".join(ops), x, PAGE_H - y - h, w, h, paint))
+
+    def polyline(self, pts, width=1.0, color="#0969da", dash=None):
+        if len(pts) < 2:
+            return
+        r, g, b = rgb(color)
+        d = "[%s] 0 d " % " ".join("%g" % v for v in dash) if dash else "[] 0 d "
+        path = " ".join("%.2f %.2f %s" % (x, PAGE_H - y, "m" if i == 0 else "l") for i, (x, y) in enumerate(pts))
+        self._op("q %s%.3f %.3f %.3f RG %.2f w 1 j 1 J %s S Q" % (d, r, g, b, width, path))
+
+    # ------------------------------------------------------------------ flow
+    def heading(self, text, size=13.0, color="#0b2545", rule=True, keep=70.0):
+        """A heading kept together with at least `keep` points of what follows."""
+        self.need(size * 1.6 + keep)
+        self.y += size * 0.5
+        self.y += size
+        self.text(self.LEFT, self.y, text, size=size, bold=True, color=color)
+        self.y += 4
+        if rule:
+            self.line(self.LEFT, self.y, PAGE_W - self.RIGHT, self.y, width=0.8, color="#8c959f")
+            self.y += 6
+        else:
+            self.y += 2
+
+    def paragraph(self, text, size=9.0, color="#32383f", bold=False, leading=1.38, indent=0.0, keep=0.0, mono=False):
+        lines = wrap_text(text, self.width - indent, size, bold, mono)
+        lh = size * leading
+        self.need(min(len(lines), 3) * lh + keep)
+        for ln in lines:
+            if self.y + lh > PAGE_H - self.BOTTOM:
+                self.add_page()
+            self.y += lh
+            self.text(self.LEFT + indent, self.y - size * 0.28, ln, size=size, bold=bold, color=color, mono=mono)
+        self.y += size * 0.35
+
+    def bullets(self, items, size=9.0, color="#32383f", indent=12.0):
+        lh = size * 1.38
+        for it in items:
+            lines = wrap_text(it, self.width - indent, size)
+            self.need(min(len(lines), 3) * lh)
+            first = True
+            for ln in lines:
+                if self.y + lh > PAGE_H - self.BOTTOM:
+                    self.add_page()
+                self.y += lh
+                if first:
+                    self.text(self.LEFT + 3, self.y - size * 0.28, "•", size=size, color=color)
+                    first = False
+                self.text(self.LEFT + indent, self.y - size * 0.28, ln, size=size, color=color)
+            self.y += size * 0.25
+        self.y += size * 0.2
+
+    def banner(self, label, detail="", color="#1a7f37", sub=""):
+        """A coloured result bar: big label, one detail line (wrapped) and an optional small line."""
+        lines = wrap_text(detail, self.width - 24, 9.5) if detail else []
+        sub_lines = wrap_text(sub, self.width - 24, 8) if sub else []
+        h = 16 + 22 + len(lines) * 13 + len(sub_lines) * 11 + 8
+        self.need(h + 6)
+        top = self.y
+        self.rect(self.LEFT, top, self.width, h, fill=color)
+        self.text(self.LEFT + 12, top + 30, label, size=20, bold=True, color="#ffffff")
+        y = top + 30
+        for ln in lines:
+            y += 13
+            self.text(self.LEFT + 12, y, ln, size=9.5, color="#ffffff")
+        for ln in sub_lines:
+            y += 11
+            self.text(self.LEFT + 12, y, ln, size=8, color="#f0f0f0")
+        self.y = top + h + 8
+
+    def chip(self, x, y_top, label, status, size=7.0):
+        """A small coloured status chip; returns its width. `y_top` is the top of the chip."""
+        w = text_width(label, size, True) + 8
+        self.rect(x, y_top, w, size + 5, fill=STATUS_COLORS.get(status, "#57606a"))
+        self.text(x + 4, y_top + size + 1.6, label, size=size, bold=True, color="#ffffff")
+        return w
+
+    def table(self, columns, rows, size=8.0, header=True, zebra=True, pad_x=4.0, pad_y=3.0, first_bold=False):
+        """columns: [(title, weight, align)] with align 'l', 'r' or 'c'. rows: lists of cells; a cell is a string or a dict
+        {"text", "status", "label", "bold", "mono"}; a row may instead be {"group": "title"} for a band across all columns."""
+        total = float(sum(c[1] for c in columns))
+        widths = [self.width * c[1] / total for c in columns]
+        lh = size * 1.3
+
+        def draw_header():
+            hh = lh + 2 * pad_y
+            self.need(hh + 20)
+            top = self.y
+            self.rect(self.LEFT, top, self.width, hh, fill="#0b2545")
+            x = self.LEFT
+            for (title, _w, al), w in zip(columns, widths):
+                tw = text_width(title, size, True)
+                tx = x + pad_x if al == "l" else (x + w - pad_x - tw if al == "r" else x + (w - tw) / 2)
+                self.text(tx, top + pad_y + size, title, size=size, bold=True, color="#ffffff")
+                x += w
+            self.y = top + hh
+
+        if header:
+            draw_header()
+        for ri, row in enumerate(rows):
+            if isinstance(row, dict) and "group" in row:
+                gh = size * 1.35 + 2 * pad_y
+                self.need(gh + lh + 2 * pad_y + 4)
+                self.rect(self.LEFT, self.y, self.width, gh, fill="#e7edf5")
+                self.text(self.LEFT + pad_x, self.y + pad_y + size, row["group"], size=size, bold=True, color="#0b2545")
+                self.y += gh
+                continue
+            cells = [c if isinstance(c, dict) else {"text": c} for c in row]
+            wrapped, height = [], 0.0
+            for ci, (cell, w) in enumerate(zip(cells, widths)):
+                txt = str(cell.get("text", ""))
+                if cell.get("status"):
+                    lines = [cell.get("label") or txt]
+                    ch = size + 5
+                else:
+                    bold = bool(cell.get("bold")) or (first_bold and ci == 0)
+                    lines = wrap_text(txt, w - 2 * pad_x, size, bold, bool(cell.get("mono")))
+                    ch = len(lines) * lh
+                wrapped.append(lines)
+                height = max(height, ch)
+            height += 2 * pad_y
+            if self.y + height > PAGE_H - self.BOTTOM:
+                self.add_page()
+                if header:
+                    draw_header()
+            top = self.y
+            if zebra and ri % 2 == 1:
+                self.rect(self.LEFT, top, self.width, height, fill="#f6f8fa")
+            x = self.LEFT
+            for ci, (cell, w, lines) in enumerate(zip(cells, widths, wrapped)):
+                al = columns[ci][2]
+                if cell.get("status"):
+                    label = lines[0]
+                    csize = 7.0
+                    while csize > 5.0 and text_width(label, csize, True) + 8 > w - 2 * pad_x:
+                        csize -= 0.5
+                    cw = text_width(label, csize, True) + 8
+                    cx = x + pad_x if al == "l" else (x + w - pad_x - cw if al == "r" else x + (w - cw) / 2)
+                    self.chip(cx, top + pad_y, label, cell["status"], csize)
+                else:
+                    bold = bool(cell.get("bold")) or (first_bold and ci == 0)
+                    mono = bool(cell.get("mono"))
+                    for li, ln in enumerate(lines):
+                        tw = text_width(ln, size, bold, mono)
+                        tx = x + pad_x if al == "l" else (x + w - pad_x - tw if al == "r" else x + (w - tw) / 2)
+                        self.text(tx, top + pad_y + size + li * lh - 0.5, ln, size=size, bold=bold, mono=mono,
+                                  color=cell.get("color") or "#1f2328")
+                x += w
+            self.line(self.LEFT, top + height, PAGE_W - self.RIGHT, top + height, width=0.4, color="#d0d7de")
+            self.y = top + height
+        self.y += 8
+
+    def chart(self, spec, height=150.0):
+        """A line chart. spec: {"title", "x_label", "y_label", "series": [{"name", "color", "points": [(x, y), ...]}],
+        "y_min": optional}. Fewer than two points in every series draws a note instead."""
+        series = [s for s in spec.get("series", []) if s.get("points")]
+        pts_all = [p for s in series for p in s["points"]]
+        h = height + 34
+        self.need(h)
+        top = self.y
+        self.text(self.LEFT, top + 10, spec.get("title", ""), size=9.5, bold=True, color="#0b2545")
+        if len({p[0] for p in pts_all}) < 2:
+            self.text(self.LEFT, top + 32, "Not enough samples to draw this chart (needs two or more intervals).", size=8.5, color="#57606a")
+            self.y = top + 44
+            return
+        # legend (right aligned on the title line)
+        lx = PAGE_W - self.RIGHT
+        for s in reversed(series):
+            w = text_width(s["name"], 7.5) + 16
+            lx -= w
+            self.rect(lx, top + 3.5, 8, 4, fill=s["color"])
+            self.text(lx + 11, top + 9, s["name"], size=7.5, color="#32383f")
+        pl, pr, pt = 40.0, 8.0, top + 28.0
+        pb = pt + height - 30.0
+        pw = self.width - pl - pr
+        xs, ys = [p[0] for p in pts_all], [p[1] for p in pts_all]
+        x_lo, x_hi = min(spec.get("x_min", min(xs)), min(xs)), max(xs)
+        y_lo = min(spec.get("y_min", min(0.0, min(ys))), min(ys))
+        yticks, y_lo, y_hi = nice_ticks(y_lo, max(spec.get("y_max", max(ys)), max(ys)), 4)
+        x0 = self.LEFT + pl
+
+        def px(v):
+            return x0 + (v - x_lo) / ((x_hi - x_lo) or 1.0) * pw
+
+        def py(v):
+            return pb - (v - y_lo) / ((y_hi - y_lo) or 1.0) * (pb - pt)
+
+        for t in yticks:
+            self.line(x0, py(t), x0 + pw, py(t), width=0.35, color="#e1e4e8")
+            lab = fmt_tick(t)
+            self.text(x0 - 4 - text_width(lab, 7), py(t) + 2.4, lab, size=7, color="#57606a")
+        xticks, _a, _b = nice_ticks(x_lo, x_hi, 6)
+        for t in xticks:
+            if x_lo - 1e-9 <= t <= x_hi + 1e-9:
+                self.line(px(t), pb, px(t), pb + 3, width=0.5, color="#8c959f")
+                lab = fmt_tick(t)
+                self.text(px(t) - text_width(lab, 7) / 2, pb + 11, lab, size=7, color="#57606a")
+        self.line(x0, pt, x0, pb, width=0.7, color="#8c959f")
+        self.line(x0, pb, x0 + pw, pb, width=0.7, color="#8c959f")
+        for s in series:
+            pts = [(px(x), py(y)) for x, y in s["points"]]
+            self.polyline(pts, width=1.3, color=s["color"], dash=s.get("dash"))
+            if len(pts) <= 40:
+                for x, y in pts:
+                    self.rect(x - 1.6, y - 1.6, 3.2, 3.2, fill=s["color"])
+        self.text(x0 + pw / 2 - text_width(spec.get("x_label", ""), 7.5) / 2, pb + 21, spec.get("x_label", ""), size=7.5, color="#57606a")
+        if spec.get("y_label"):
+            self.text(self.LEFT, top + 21, spec["y_label"], size=7.5, color="#57606a")
+        self.y = top + h
+
+    # ------------------------------------------------------------------ output
+    def _footers(self):
+        n = len(self.pages)
+        saved = self.pages
+        for i in range(n):
+            self.pages = [saved[i]]
+            self.line(self.LEFT, PAGE_H - self.BOTTOM + 14, PAGE_W - self.RIGHT, PAGE_H - self.BOTTOM + 14, width=0.4, color="#d0d7de")
+            self.text(self.LEFT, PAGE_H - self.BOTTOM + 26, self.footer_text, size=7.5, color="#57606a")
+            lab = "Page %d of %d" % (i + 1, n)
+            self.text(PAGE_W - self.RIGHT - text_width(lab, 7.5), PAGE_H - self.BOTTOM + 26, lab, size=7.5, color="#57606a")
+        self.pages = saved
+
+    def save(self, now=None):
+        """The finished document as bytes."""
+        self._footers()
+        n = len(self.pages)
+        stamp = (now or datetime.datetime.now(datetime.timezone.utc)).strftime("D:%Y%m%d%H%M%SZ")
+        objs = {}
+        fonts = {"F1": "Helvetica", "F2": "Helvetica-Bold", "F3": "Courier"}
+        objs[1] = b"<< /Type /Catalog /Pages 2 0 R >>"
+        first_page = 8
+        kids = " ".join("%d 0 R" % (first_page + 2 * i) for i in range(n))
+        objs[2] = ("<< /Type /Pages /Kids [%s] /Count %d >>" % (kids, n)).encode()
+        for i, (name, base) in enumerate(fonts.items()):
+            objs[3 + i] = ("<< /Type /Font /Subtype /Type1 /BaseFont /%s /Encoding /WinAnsiEncoding >>" % base).encode()
+        info = "<< /Title %s /Subject %s /Author (BluForge) /Producer (BluForge pdf_writer) /Creator (BluForge) /CreationDate (%s) >>" % (
+            _utf16_hex(self.title), _utf16_hex(self.subject), stamp)
+        objs[6] = info.encode()
+        objs[7] = b"<< >>"                                     # spare: keeps the page objects at a fixed offset
+        for i, ops in enumerate(self.pages):
+            content = zlib.compress("\n".join(ops).encode("latin-1"), 6)
+            pn, cn = first_page + 2 * i, first_page + 2 * i + 1
+            objs[pn] = ("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] /Resources << /Font << /F1 3 0 R /F2 4 0 R "
+                        "/F3 5 0 R >> >> /Contents %d 0 R >>" % (PAGE_W, PAGE_H, cn)).encode()
+            objs[cn] = b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(content) + content + b"\nendstream"
+        out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+        offsets = {}
+        for num in sorted(objs):
+            offsets[num] = len(out)
+            out += b"%d 0 obj\n" % num + objs[num] + b"\nendobj\n"
+        xref = len(out)
+        size = max(objs) + 1
+        out += b"xref\n0 %d\n0000000000 65535 f \n" % size
+        for num in range(1, size):
+            out += b"%010d 00000 n \n" % offsets[num]
+        doc_id = hashlib.md5(bytes(out)).hexdigest()
+        out += ("trailer\n<< /Size %d /Root 1 0 R /Info 6 0 R /ID [<%s> <%s>] >>\nstartxref\n%d\n%%%%EOF\n" % (
+            size, doc_id, doc_id, xref)).encode()
+        return bytes(out)

@@ -7,7 +7,7 @@
   const BF = window.BF;
   if (!BF) { console.error("classic.js needs app.js (window.BF)"); return; }
 
-  const JOB_LABEL = { c_a2dp: "A2DP stream", c_load: "Realistic Classic interference", c_traffic: "Realistic Classic traffic", c_avrcp_watch: "AVRCP button watch", c_cycle: "Connect cycling", c_hfp: "HFP call" };
+  const JOB_LABEL = { c_a2dp: "A2DP stream", c_a2dp_series: "A2DP test", c_load: "Realistic Classic interference", c_traffic: "Realistic Classic traffic", c_avrcp_watch: "AVRCP button watch", c_cycle: "Connect cycling", c_hfp: "HFP call", c_conformance: "Conformance (A2DP Sink / AVDTP)" };
   const ADDR_RE = /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
   const MAX_POINTS = 300;
   const ACL_CAP = "ACL throughput, exact (kbit/s) - TX sent / controller-completed / RX";
@@ -47,6 +47,19 @@
   }
   function state() { return BF.state(); }
   function isReserved(h) { return (state().classic_reserved || []).indexOf(h) !== -1; }
+  // An audio file is opened by the unit that OWNS the radio, not by the unit serving this page and not by the browser's computer, so the
+  // path field names that unit (a path that exists only on the manager is refused when the radio is on a resource).
+  function unitLabel(h) {
+    const base = Math.floor(h / 100) * 100;
+    const u = (state().units || []).find(function (x) { return x.base === base; });
+    return u ? ((u.eid || "") + (u.host ? " (" + u.host + ")" : "")) || "this unit" : "this unit";
+  }
+  function setFileLabel(fieldId, h) {
+    const f = $(fieldId);
+    const l = f && f.querySelector("label");
+    const t = "Audio file path on " + (h === null ? "the unit that owns the radio" : unitLabel(h)) + " (loops)";
+    if (l && l.textContent !== t) l.textContent = t;
+  }
   function jobOn(h) {
     return (state().running || []).find(function (j) { return j.dev === h && j.kind.indexOf("c_") === 0; });
   }
@@ -80,6 +93,7 @@
   // ---------------------------------------------------------------- enablement
   function applyEnablement() {
     const h = dev();
+    setFileLabel("c_a2_file_f", h);
     const reserved = h !== null && isReserved(h);
     const job = h !== null ? jobOn(h) : null;
     const ble = h !== null ? bleJobOn(h) : null;
@@ -328,18 +342,71 @@
     else if (sm.test === "a2dp") li("the sink did not report its own delay (AVDTP delay reporting not offered)");
   }
 
-  function showResult(sm) {
+  // Downloads of a finished A2DP / interference-stream run. The result files live on the unit that ran it; this page's own server
+  // fetches them from there and builds the report ('<unit base>__<file>' names a resource's file), so nothing is stored in the browser.
+  function resultName(sm, gdev) {
+    const base = String(sm.saved_as || "").split("/").pop();
+    const unit = typeof gdev === "number" ? Math.floor(gdev / 100) * 100 : 0;
+    return base ? (unit ? unit + "__" : "") + base : null;
+  }
+  // The six A2DP KPIs of a test series, as the median of the runs and the range (a2dp_kpis.py has the definitions).
+  const SERIES_LINES = [
+    ["Connection time", "connect_ms", " ms"], ["Stream start: device answers", "start_answer_ms", " ms"],
+    ["Stream start: first audio accepted", "first_audio_ms", " ms"], ["Audio delivered vs codec rate", "delivered_pct", " %"], ["Audio data delivered (raw)", "delivered_kbps", " kbit/s"],
+    ["Weakest interval", "worst_interval_pct", " % of normal"], ["Packet delivery time, median", "delivery_p50_ms", " ms"],
+    ["Packet delivery time, 99th percentile", "delivery_p99_ms", " ms"], ["Jitter", "jitter_ms", " ms"],
+    ["Disconnects", "disconnects", ""], ["Pauses asked for by the device", "device_suspends", ""],
+    ["Audio dropped by the radio", "radio_drops", ""], ["Stream active", "active_pct", " %"]];
+  function seriesLines(sm, li) {
+    const k = sm.kpis || {};
+    li(sm.runs_done + " of " + sm.runs_requested + " runs completed, " + sm.run_duration_s + " s each, codec " + ((sm.codecs || []).join(", ") || "?") +
+      (sm.dut_firmware ? ", firmware " + sm.dut_firmware : "") + (sm.distance_m !== null && sm.distance_m !== undefined ? ", at " + sm.distance_m + " m" : ""));
+    SERIES_LINES.forEach(function (x) {
+      const v = k[x[1]] || {};
+      if (!v.n) { li(x[0] + ": not measured"); return; }
+      li(x[0] + ": " + v.median + x[2] + (v.min !== v.max ? "  (runs: " + v.min + " to " + v.max + ")" : ""));
+    });
+    (sm.runs || []).forEach(function (r) {
+      li("run " + r.index + ": " + (r.error ? "not completed - " + r.error : (r.pass ? "PASS" : "FAIL")));
+    });
+    li("The report has every KPI with its meaning, the limits, each run and the conditions.");
+  }
+
+  function reportLinks(sm, gdev) {
+    const name = resultName(sm, gdev);
+    if (!name || ["a2dp", "load", "a2dp_series", "hfp", "avrcp-volume", "avrcp-watch"].indexOf(sm.test) < 0) return null;
+    const wrap = el("div", "c-reports");
+    wrap.appendChild(el("span", "c-reports-label", "Report: "));
+    const links = [["View (HTML)", "/api/classic/report/" + name + ".html", true], ["Download HTML", "/api/classic/report/" + name + ".html?download=1", false],
+     ["Download PDF", "/api/classic/report/" + name + ".pdf", false], ["Result (JSON)", "/api/classic/result/" + name + ".json", false]];
+    if (sm.test === "a2dp" || sm.test === "load" || sm.test === "hfp") links.push(["Samples (CSV)", "/api/classic/result/" + name + ".csv", false]);
+    links.forEach(function (l) {
+      const a = el("a", "c-report-link", l[0]);
+      a.href = l[1];
+      a.rel = "noopener";
+      if (l[2]) a.target = "_blank";
+      wrap.appendChild(a);
+    });
+    return wrap;
+  }
+
+  function showResult(sm, gdev) {
     const box = $("c_result");
     box.className = "c-result " + (sm.pass ? "pass" : "fail");
     box.innerHTML = "";
     const isLoad = sm.test === "load" || sm.test === "traffic";
-    box.appendChild(el("h4", null, (sm.pass ? (isLoad ? "OK" : "PASS") : (isLoad ? "FLAGGED" : "FAIL")) + " - " + (JOB_LABEL["c_" + String(sm.test).replace("-", "_")] || sm.test) +
-      " on " + sm.addr + " (" + (typeof sm.hci === "number" ? BF.label(sm.hci) : "hci" + sm.hci) + ")"));
+    const where = typeof gdev === "number" ? BF.label(gdev) : (typeof sm.hci === "number" ? BF.label(sm.hci) : "hci" + sm.hci);
+    const notMeasured = (sm.not_measured || []).map(function (n) { return n === "xruns" ? "underruns" : n; });
+    box.appendChild(el("h4", null, (sm.pass ? (isLoad ? "OK" : "PASS") : (isLoad ? "FLAGGED" : "FAIL")) + (sm.pass && notMeasured.length ? " (" + notMeasured.join(", ") + " not measured)" : "") +
+      " - " + (JOB_LABEL["c_" + String(sm.test).replace("-", "_")] || sm.test) + " on " + sm.addr + " (" + where + ")"));
     const ul = el("ul");
     (sm.fail_reasons || []).forEach(function (r) { ul.appendChild(el("li", null, r)); });
     function li(t) { ul.appendChild(el("li", null, t)); }
-    if (sm.test === "a2dp" || sm.test === "load") {
-      li("duration " + sm.duration_s + " s, codec " + (sm.codec || "?") + ", active " + sm.active_pct + " %, xruns " + sm.xruns +
+    if (sm.test === "a2dp_series") {
+      seriesLines(sm, li);
+    } else if (sm.test === "a2dp" || sm.test === "load") {
+      li("duration " + sm.duration_s + " s, codec " + (sm.codec || "?") + ", active " + sm.active_pct + " %, " +
+        (sm.xruns_measured === false ? "underruns not measured (PulseAudio cannot count them)" : "xruns " + sm.xruns) +
         ", disconnects " + sm.disconnects + (sm.reconnect_ms && sm.reconnect_ms.length ? ", reconnects " + sm.reconnect_ms.join("/") + " ms" : ""));
       if (sm.rssi) li("RSSI offset min/avg/max " + sm.rssi.min + " / " + sm.rssi.avg + " / " + sm.rssi.max + " dB (BR/EDR Read RSSI: 0 = inside the golden receive range, not dBm)");
       if (sm.tx_kbps) li("ACL TX throughput min/avg/max " + sm.tx_kbps.min + " / " + sm.tx_kbps.avg + " / " + sm.tx_kbps.max + " kbit/s (" + (sm.throughput_src || "?") + ")");
@@ -364,26 +431,104 @@
     } else if (sm.test === "hfp") {
       li("scenario " + sm.scenario + ": RFCOMM ch " + sm.rfcomm_channel + " in " + sm.rfcomm_ms + " ms, service link " + (sm.slc_ok ? "UP" : "FAILED") +
         (sm.sco_ms !== null && sm.sco_ms !== undefined ? ", SCO up in " + sm.sco_ms + " ms" : ""));
-      if (sm.scenario !== "slc") li("audio over SCO: sent " + sm.sco_tx_bytes + " B (" + fmt(sm.sco_tx_pct_of_expected, " % of expected") + "), received " + sm.sco_rx_bytes + " B; DUT answered: " + (sm.dut_answered ? "yes" : "no"));
+      if (sm.hf_feature_names) li("DUT features: " + (sm.hf_feature_names.join(", ") || "none") + "; codecs offered: " + (sm.hf_codecs ? sm.hf_codecs.map(function (c) { return ({1: "CVSD", 2: "mSBC", 3: "LC3-SWB"})[c] || c; }).join(", ") : "none sent"));
+      if (sm.scenario !== "slc") li("voice codec " + (sm.codec || "none") + (sm.voice_link_settings_requested ? ", link settings " + sm.voice_link_settings_requested : "") +
+        (sm.voice_link_result ? " (" + sm.voice_link_result.link_type + ", interval " + sm.voice_link_result.tx_interval_slots + " slots, window " + sm.voice_link_result.retrans_window_slots + ")" : ""));
+      if (sm.scenario !== "slc") li("audio: sent " + sm.sco_tx_bytes + " B (" + fmt(sm.sco_tx_pct_of_expected, " % of expected") + "), received " + sm.sco_rx_bytes + " B" +
+        (sm.mic_rms_dbfs !== undefined && sm.mic_rms_dbfs !== null ? ", mic level " + sm.mic_rms_dbfs + " dBFS" : "") +
+        (sm.mic_msbc_frames_ok !== undefined ? ", " + sm.mic_msbc_frames_ok + " valid mSBC frames from the mic" : "") + "; DUT answered: " + (sm.dut_answered ? "yes" : "no"));
       if (sm.rssi) li("RSSI offset min/avg/max " + sm.rssi.min + " / " + sm.rssi.avg + " / " + sm.rssi.max + " dB");
     } else if (sm.test === "cycle") {
       li(sm.ok + "/" + sm.cycles + " cycles OK (" + sm.success_pct + " %)");
       if (sm.connect_ms) li("connect ms min/avg/p95/max " + sm.connect_ms.min + " / " + sm.connect_ms.avg + " / " + sm.connect_ms.p95 + " / " + sm.connect_ms.max);
       if (sm.transport_ms) li("A2DP transport ready ms min/avg/p95/max " + sm.transport_ms.min + " / " + sm.transport_ms.avg + " / " + sm.transport_ms.p95 + " / " + sm.transport_ms.max);
     } else if (sm.test === "avrcp-watch") {
-      li("keys seen: " + JSON.stringify(sm.keys) + (sm.volume_changes && sm.volume_changes.length ? "; volume changes " + sm.volume_changes.length : ""));
+      if (sm.keys_seen_on_air) li("keys seen on the air: " + (sm.keys_seen_on_air.join(", ") || "none") + "; volume changes reported: " + (sm.volume_notifications || []).filter(function (n) { return n.ctype === "CHANGED"; }).length);
+      else li("keys seen: " + JSON.stringify(sm.keys) + (sm.volume_changes && sm.volume_changes.length ? "; volume changes " + sm.volume_changes.length : ""));
     }
+    (sm.test_cases || []).forEach(function (tc) {
+      li(tc.id + " " + tc.title + ": " + tc.verdict + " - " + tc.evidence + (tc.coverage && tc.coverage !== "full" ? " [" + tc.coverage + "]" : ""));
+    });
     if (sm.saved_as) li("saved: " + sm.saved_as + ".json / .csv");
     box.appendChild(ul);
+    const rl = reportLinks(sm, gdev);
+    if (rl) box.appendChild(rl);
+  }
+
+  // The saved A2DP test series of every unit, for the before/after comparison.
+  async function loadSeries() {
+    let res;
+    try { res = (await get("/api/classic/results")).results || []; } catch (e) { banner("Could not list the saved tests: " + e.message, true); return; }
+    const series = res.filter(function (r) { return r.test === "a2dp_series" && r.file; });
+    ["c_cmp_a", "c_cmp_b"].forEach(function (id, i) {
+      const sel = $(id), keep = sel.value;
+      sel.innerHTML = "";
+      series.forEach(function (r) {
+        const sm = r.summary || {}, d = sm.dut || {};
+        const when = r.mtime ? new Date(r.mtime * 1000).toLocaleString() : "";
+        const o = el("option", null, when + " - " + (d.name || r.addr || "?") + (sm.dut_firmware ? " FW " + sm.dut_firmware : "") +
+          " - " + (sm.runs_done || "?") + " runs" + (r.pass ? "" : " (FAIL)"));
+        o.value = r.file.replace(/\.json$/, "");
+        sel.appendChild(o);
+      });
+      if (keep) sel.value = keep;
+      if (!sel.value && series.length) sel.selectedIndex = Math.min(i === 0 ? 1 : 0, series.length - 1);
+    });
+    setText("c_cmp_hint", series.length ? series.length + " A2DP test(s) found. A = before, B = after. Test both in the same place, at the same distance, with the same number of runs."
+      : "No A2DP test with several runs saved yet: run the A2DP test first.");
+  }
+
+  // ---------------------------------------------------------------- operator prompts (HFP, button watch)
+  const OP_JOBS = {};
+  function isOpJob(id) {
+    // known from its "started" event, or (page opened after the start) from the running-jobs list
+    if (OP_JOBS[id]) return true;
+    return (BF.state().running || []).some(function (r) { return r.id === id && (r.kind === "c_hfp" || r.kind === "c_avrcp_watch"); });
+  }
+  // every open prompt is shown (stacked), so a later question never hides an earlier one
+  const opOpen = {};               // "<job>|<prompt id>" -> element
+  function showOpPrompt(o, jobId) {
+    const key = jobId + "|" + o.id;
+    if (opOpen[key]) return;
+    const card = el("div", "op-card");
+    card.appendChild(el("div", "cf-prompt-text", o.text));
+    const bx = el("div", "c-btns");
+    o.choices.forEach(function (c) {
+      const b = el("button", "lf-btn", c);
+      b.addEventListener("click", async function () {
+        bx.querySelectorAll("button").forEach(function (x) { x.disabled = true; });
+        try { await post("/api/conformance/answer", { job_id: jobId, prompt: o.id, answer: c }); }
+        catch (e) { banner("Answer not delivered: " + e.message, true); bx.querySelectorAll("button").forEach(function (x) { x.disabled = false; }); }
+      });
+      bx.appendChild(b);
+    });
+    card.appendChild(bx);
+    opOpen[key] = card;
+    $("c_prompt_list").appendChild(card);
+    $("c_prompt").classList.remove("hidden");
+  }
+  function hideOpPrompt(jobId, pid) {
+    Object.keys(opOpen).forEach(function (key) {
+      const parts = key.split("|");
+      if (parts[0] === jobId && (pid === undefined || parts[1] === pid)) { opOpen[key].remove(); delete opOpen[key]; }
+    });
+    if (!Object.keys(opOpen).length) $("c_prompt").classList.add("hidden");
   }
 
   function showVolumeResult(r) {
-    showResult({ pass: r.pass, test: "avrcp-volume", addr: addr(), hci: dev(), fail_reasons: [] });
+    showResult({ pass: r.pass, test: "avrcp-volume", addr: addr(), hci: dev(), fail_reasons: r.fail_reasons || [], saved_as: r.saved_as });
     const ul = $("c_result").querySelector("ul");
-    r.steps.forEach(function (s) {
-      ul.appendChild(el("li", null, "set " + s.set + " -> read-back " + s.readback + (s.ok ? "  sent, accepted by BlueZ (" : "  NOT accepted after ") + s.ms + " ms" + (s.ok ? ")" : "")));
+    ul.appendChild(el("li", null, "Test case " + (r.test_case || "AVRCP/TG/VLH/BV-02-C") + ": verdict " + String(r.verdict || "").toUpperCase().replace("_", " ") +
+      " (taken from the earbud's own SetAbsoluteVolume responses in the Bluetooth trace)"));
+    (r.steps || []).forEach(function (s) {
+      let t = "asked " + s.requested + ": ";
+      if (s.verdict === "not_sent") t += "not sent - " + s.reason;
+      else t += "earbud answered " + (s.response || "nothing") + (s.actually_set !== undefined ? ", actually set " + s.actually_set : "") +
+        (s.response_ms !== undefined ? " in " + s.response_ms + " ms" : "") + (s.note ? " (" + s.note + ")" : "") +
+        (s.problems && s.problems.length ? " - FAIL: " + s.problems.join("; ") : " - pass");
+      ul.appendChild(el("li", null, t));
     });
-    ul.appendChild(el("li", null, "Command path only: BlueZ does not expose a DUT-side confirmation - verify the level change on the DUT."));
+    if (r.trace && !r.trace.ok) ul.appendChild(el("li", null, "Trace problems: " + r.trace.notes.join("; ")));
   }
 
   // ---------------------------------------------------------------- jobs table
@@ -416,6 +561,56 @@
   }
 
   // ---------------------------------------------------------------- live metrics + charts
+  // ---------------------------------------------------------------- headline: the few numbers that matter, in plain words
+  // Facts, not a verdict: link delay and jitter have no universal limit (set one before a run and the report judges it). The signal tile does
+  // have an objective meaning: the controller reports 0 while the received power is inside its normal ("golden") range and a negative number
+  // of dB below it. The full set of numbers stays under "More live details".
+  function signalTile(r) {
+    if (r === null || r === undefined) return { text: "-", cls: "" };
+    return r >= 0 ? { text: "in range (" + r + " dB)", cls: "ok" } : { text: "below range (" + r + " dB)", cls: "warn" };
+  }
+  function headlineFor(s, active, total) {
+    const out = { stream: { text: "-", cls: "" }, delay: { text: "n/a", cls: "" }, jitter: { text: "n/a", cls: "" }, signal: signalTile(s.rssi), note: "" };
+    if (s.connect_ms !== undefined || s.error !== undefined) {                       // a connect-cycle row
+      out.stream = { text: "cycle " + s.n + ": " + (s.ok ? "ok" : "FAILED"), cls: s.ok ? "ok" : "warn" };
+      out.note = s.ok ? "" : "This connect attempt failed.";
+      return out;
+    }
+    if (s.sco_tx_Bps !== undefined) {                                                // an HFP voice row
+      out.stream = { text: "voice link up", cls: "ok" };
+      return out;
+    }
+    const share = total ? " (" + (100 * active / total).toFixed(0) + " % of the run)" : "";
+    out.stream = s.state === "active" ? { text: "flowing" + share, cls: "ok" } : { text: (s.state || "no audio") + share, cls: "warn" };
+    if (s.delay_n !== undefined) {                                                   // A2DP rows carry the per-interval link delay
+      if (s.delay_n > 0 && s.delay_avg_ms != null) {
+        out.delay = { text: "avg " + s.delay_avg_ms.toFixed(1) + " ms, slowest " + s.delay_max_ms.toFixed(1) + " ms", cls: "" };
+        out.jitter = { text: s.jitter_ms == null ? "-" : s.jitter_ms.toFixed(1) + " ms", cls: "" };
+      } else {
+        out.delay = { text: "no audio packets", cls: "warn" };
+        out.jitter = { text: "-", cls: "" };
+      }
+    } else if (s.tx_kbps !== undefined) {
+      out.delay = { text: "n/a (A2DP only)", cls: "" };
+      out.jitter = { text: "n/a (A2DP only)", cls: "" };
+    }
+    if (s.rssi !== null && s.rssi !== undefined && s.rssi < 0) out.note = "Signal is below the controller's normal range: delay and jitter are often worse while it lasts.";
+    else if (s.state !== "active") out.note = "Audio is not flowing right now.";
+    else if (s.rssi === null || s.rssi === undefined) out.note = "Audio is flowing; no signal reading is available.";
+    else out.note = "Signal is inside the normal range and audio is flowing.";
+    return out;
+  }
+  function setTile(id, t) {
+    const box = $(id), v = $(id + "_v");
+    if (v.textContent !== t.text) v.textContent = t.text;
+    const cls = "c-tile" + (t.cls ? " " + t.cls : "");
+    if (box.className !== cls) box.className = cls;
+  }
+  function applyHeadline(o) {
+    setTile("c_hs", o.stream); setTile("c_hd", o.delay); setTile("c_hj", o.jitter); setTile("c_hr", o.signal);
+    setText("c_h_note", o.note || "");
+  }
+
   function resetLive(jobLabel) {
     live.rssi = []; live.kbps = []; live.done = []; live.rx = []; live.sum = { kbps: 0, done: 0, rx: 0 }; live.n = 0; live.active = 0; live.total = 0; live.dc = 0; live.keys = 0; live.job = jobLabel;
     live.dAvg = []; live.dP95 = []; live.dMax = []; live.jit = []; live.lost = 0; live.lb = false;
@@ -424,6 +619,8 @@
     ["c_l_t", "c_l_state", "c_l_rssi", "c_l_lq", "c_l_kbps", "c_l_xr", "c_l_dly", "c_l_jit", "c_l_lb", "c_l_act"].forEach(function (id) { setText(id, "-"); });
     setText("c_l_dc", "0"); setText("c_l_keys", "0");
     setText("c_ch_kbps_cap", ACL_CAP);
+    applyHeadline({ stream: { text: "starting", cls: "" }, delay: { text: "-", cls: "" }, jitter: { text: "-", cls: "" }, signal: { text: "-", cls: "" },
+                    note: "Waiting for the first measurement (about one interval)." });
     drawAll();
   }
   function onSample(s) {
@@ -432,6 +629,7 @@
       setText("c_l_state", "cycle " + s.n + ": " + (s.ok ? "ok" : "FAILED"));
       setText("c_l_t", s.t + " s");
       if (s.rssi !== null && s.rssi !== undefined) { live.rssi.push(s.rssi); setText("c_l_rssi", s.rssi + " dB"); }
+      applyHeadline(headlineFor(s, 0, 0));
       drawAll();
       return;
     }
@@ -448,6 +646,7 @@
       live.kbps.push(tx); live.rx.push(rx);
       live.n++; live.sum.kbps += tx; live.sum.rx += rx;
       [live.rssi, live.kbps, live.rx].forEach(function (a) { if (a.length > MAX_POINTS) a.shift(); });
+      applyHeadline(headlineFor(s, 0, 0));
       drawAll();
       return;
     }
@@ -478,6 +677,7 @@
     live.total++;
     if (s.state === "active") live.active++;
     setText("c_l_act", live.total ? (100 * live.active / live.total).toFixed(1) + " %" : "-");
+    applyHeadline(headlineFor(s, live.active, live.total));
     if (s.rssi !== null && s.rssi !== undefined) live.rssi.push(s.rssi);
     if (s.tx_kbps !== null && s.tx_kbps !== undefined) {
       live.kbps.push(s.tx_kbps);
@@ -561,10 +761,13 @@
   BF.hooks.push(function (evt, kind, dev_) {
     if (evt.type === "render") { populateDev(); applyEnablement(); renderJobs(); return; }
     if (evt.type === "status" && evt.job && evt.job.kind.indexOf("c_") === 0) {
+      if (evt.job.kind === "c_hfp" || evt.job.kind === "c_avrcp_watch") OP_JOBS[evt.job.id] = true;
+      if (evt.event === "finished") hideOpPrompt(evt.job.id);
       if (evt.event === "started") { $("c_result").classList.add("hidden"); resetLive(JOB_LABEL[evt.job.kind] + " (" + evt.job.id + ")"); }
       if (evt.event === "finished") {
         consoleLine("[*] " + JOB_LABEL[evt.job.kind] + " " + evt.job.id + " finished (exit " + evt.job.exit_code + ")", evt.job.dev);
         setText("c_l_job", "idle (last: " + evt.job.id + ")");
+        setText("c_h_note", "Run " + evt.job.id + " finished (exit " + evt.job.exit_code + "). The result is in the box above.");
         refreshInfo(true);
       }
       return;
@@ -576,7 +779,10 @@
       try { o = JSON.parse(text); } catch (e) { return; }
       if (o.m === "sample") onSample(o);
       else if (o.m === "event") onEvent(o);
-      else if (o.m === "summary") { showResult(o); $("c_result").classList.remove("hidden"); }
+      else if (o.m === "series_run") resetLive("A2DP test, run " + o.run + " of " + o.of);
+      else if (o.m === "prompt" && isOpJob(evt.job_id)) showOpPrompt(o, evt.job_id);
+      else if (o.m === "prompt_done") hideOpPrompt(evt.job_id, o.id);
+      else if (o.m === "summary" && o.test !== "conformance") { showResult(o, dev_); $("c_result").classList.remove("hidden"); if (o.test === "a2dp_series") loadSeries(); }
       return;
     }
     consoleLine(text, dev_);
@@ -641,12 +847,23 @@
         src = "file:" + p;
       }
       startJob("c_a2dp", {
-        duration: num("c_a2_dur"), source: src, codec: $("c_a2_codec").value,
+        duration: num("c_a2_dur"), level: num("c_a2_lvl"), source: src, codec: $("c_a2_codec").value,
         min_active_pct: num("c_a2_act"), max_xruns: num("c_a2_xr"), max_disconnects: num("c_a2_dc"),
         min_rssi: num("c_a2_rssi"), max_delay_ms: num("c_a2_dly"), max_jitter_ms: num("c_a2_jit"),
-        reconnect: $("c_a2_reconnect").checked,
+        runs: num("c_a2_runs") || "3", dut_firmware: $("c_a2_fw").value.trim(), distance_m: num("c_a2_dist"),
+        setup_note: $("c_a2_note").value.trim(),
       });
     });
+    $("c_cmp_load").addEventListener("click", loadSeries);
+    function openCompare(fmt) {
+      const a = $("c_cmp_a").value, b = $("c_cmp_b").value;
+      if (!a || !b) { banner("Pick two A2DP tests to compare (Refresh list first).", true); return; }
+      if (a === b) { banner("A and B are the same test: pick two different ones.", true); return; }
+      const url = "/api/classic/compare/" + encodeURIComponent(a) + "/" + encodeURIComponent(b) + "." + fmt;
+      if (fmt === "html") window.open(url, "_blank", "noopener"); else window.location.href = url;
+    }
+    $("c_cmp_html").addEventListener("click", function () { openCompare("html"); });
+    $("c_cmp_pdf").addEventListener("click", function () { openCompare("pdf"); });
     $("c_vol_test").addEventListener("click", async function () {
       const a = needAddr(); if (!a) return;
       consoleLine("[*] AVRCP absolute-volume test ...", dev());
@@ -669,20 +886,22 @@
     });
     $("c_w_start").addEventListener("click", function () {
       const keys = [...document.querySelectorAll("#c_keys input:checked")].map(function (c) { return c.value; });
-      startJob("c_avrcp_watch", { duration: num("c_w_dur"), expect: keys.join(",") });
+      startJob("c_avrcp_watch", { duration: num("c_w_dur"), expect: keys.join(","), operator: $("c_w_op").checked ? "gui" : "none" });
     });
     $("c_hf_start").addEventListener("click", function () {
-      startJob("c_hfp", { scenario: $("c_hf_scn").value, duration: num("c_hf_dur"), number: num("c_hf_num"), ring_timeout: num("c_hf_ring") });
+      startJob("c_hfp", { scenario: $("c_hf_scn").value, duration: num("c_hf_dur"), number: num("c_hf_num"), ring_timeout: num("c_hf_ring"),
+                         codec: $("c_hf_codec").value, level: num("c_hf_lvl"), operator: $("c_hf_op").checked ? "gui" : "none" });
     });
     $("c_cy_start").addEventListener("click", function () {
       startJob("c_cycle", { count: num("c_cy_n"), gap: num("c_cy_gap"), min_success: num("c_cy_ok") });
     });
 
     document.querySelector('.lf-tab[data-tab="classic"]').addEventListener("click", function () {
-      loadPreflight(); drawAll();
+      loadPreflight(); drawAll(); loadSeries();
       if (dev() !== null && isReserved(dev())) { loadDevices(false); refreshInfo(true); }
     });
     window.addEventListener("resize", drawAll);
+    $("c_more").addEventListener("toggle", drawAll);                    // charts under the fold are drawn at their real width once it opens
   }
 
   async function loadPreflight() {
@@ -790,6 +1009,7 @@
 
   function clEnable() {
     const h = clDev();
+    setFileLabel("cl_file_f", h);
     const busy = h === null || !!jobOn(h) || !!bleJobOn(h);
     const b = $("cl_start");
     if (b.disabled !== busy) b.disabled = busy;
@@ -834,7 +1054,7 @@
       "  |  reconnects " + CL.reconnects;
   }
 
-  function clShowResult(sm) {
+  function clShowResult(sm, gdev) {
     const parts = [];
     const traffic = sm.test === "traffic";
     parts.push((sm.pass ? "Run finished: " : "Run FLAGGED: ") + (traffic ? "links up " : "streaming ") + sm.active_pct + " % of " + sm.duration_s + " s");
@@ -848,6 +1068,8 @@
     const n = $("cl_result");
     n.textContent = parts.join("  |  ");
     n.style.color = sm.pass ? "" : "#b00020";
+    const rl = reportLinks(sm, gdev);
+    if (rl) n.appendChild(rl);
   }
 
   function clApplyKind() {
@@ -912,7 +1134,7 @@
           ". The Bluetooth Classic tab shows the full live charts.");
       } catch (e) { clMsg("Could not start: " + e.message, true); }
     });
-    BF.hooks.push(function (evt) {
+    BF.hooks.push(function (evt, kind, dev_) {
       if (evt.type === "render") { populateClDev(); clEnable(); renderClJobs(); return; }
       if (evt.type === "status" && evt.job && isClKind(evt.job.kind)) {
         CL.ids[evt.job.id] = true;
@@ -939,7 +1161,7 @@
       } else if (o.m === "event") {
         if (o.event === "afh" && o.channels !== undefined) CL.hops = o.channels;
         if (o.event === "reconnected") CL.reconnects++;
-      } else if (o.m === "summary" && (o.test === "load" || o.test === "traffic")) clShowResult(o);
+      } else if (o.m === "summary" && (o.test === "load" || o.test === "traffic")) clShowResult(o, dev_);
     });
   }
 

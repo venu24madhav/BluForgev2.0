@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# install.sh - installs the Ericsson BLE demo (BE200 interference + ADV lab)
+# install.sh - installs BluForge (Bluetooth test service: BLE interference/advertising, Classic tests,
+# A2DP Sink / AVDTP conformance)
 # on a Fedora/RHEL-family unit with Intel BE200 Bluetooth controllers.
 #
 # UNLIKE a typical lab-tool installer, this one needs NO package installs at
@@ -11,20 +12,21 @@
 # starts it.
 #
 # Usage (from the extracted offline package directory):
-#   sudo ./install.sh                          # installs to /opt/ericsson-bluforge, port 5480
+#   sudo ./install.sh                          # installs to /opt/bluforge, port 5480
 #   sudo INSTALL_DIR=/srv/ble GUI_PORT=5490 ./install.sh
 #
 # Safe to re-run any time - copies over the existing install and restarts
 # the service.
 set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-INSTALL_DIR="${INSTALL_DIR:-/opt/ericsson-bluforge}"
+INSTALL_DIR="${INSTALL_DIR:-/opt/bluforge}"
 GUI_PORT="${GUI_PORT:-5480}"
 # listen address: 0.0.0.0 = every interface, reachable at the unit's IP (default). 127.0.0.1 = this machine only.
 # There is no login: anyone who can reach the port can use the page (docs/ACCESS_CONTROL.md).
 # On a LANforge cluster the manager's page reaches the BluForge of every resource through this port, so leave it at 0.0.0.0.
 GUI_HOST="${GUI_HOST:-0.0.0.0}"
-UNIT_NAME="ericsson-bluforge"
+UNIT_NAME="bluforge"
+OLD_UNIT="ericsson-bluforge"            # name used by early builds; retired on upgrade
 UNIT_PATH="/etc/systemd/system/${UNIT_NAME}.service"
 
 c_grn="\033[32m"; c_yel="\033[33m"; c_red="\033[31m"; c_cyn="\033[36m"; c_rst="\033[0m"
@@ -79,9 +81,16 @@ else
 fi
 
 # ---- 2. install the systemd unit ------------------------------------------
+# Upgrade from an early build: its unit had a customer-specific name. Stop and remove it so two servers never
+# fight over the same port and radios. Its install folder and results are left in place (logs/ may hold results).
+if [ -f "/etc/systemd/system/${OLD_UNIT}.service" ]; then
+  warn "found the old ${OLD_UNIT} service - stopping and removing it (its files and results are kept)"
+  systemctl disable --now "$OLD_UNIT" >/dev/null 2>&1 || true
+  rm -f "/etc/systemd/system/${OLD_UNIT}.service"
+fi
 log "Writing $UNIT_PATH ..."
 sed -e "s#__INSTALL_DIR__#$INSTALL_DIR#g" -e "s#__GUI_PORT__#$GUI_PORT#g" -e "s#__GUI_HOST__#$GUI_HOST#g" \
-    "$HERE/ericsson-bluforge.service" > "$UNIT_PATH"
+    "$HERE/bluforge.service" > "$UNIT_PATH"
 chmod 644 "$UNIT_PATH"
 systemctl daemon-reload
 systemctl enable "$UNIT_NAME" >/dev/null 2>&1 || true
@@ -117,7 +126,7 @@ fi
 
 echo
 echo "================================================================"
-echo " Ericsson BLE demo installed."
+echo " BluForge installed."
 echo
 echo "   Open:  http://${SHOW_HOST}:${GUI_PORT}/"
 echo "          (there is no login: anyone who can reach this port can use the page, so only on a trusted network)"
