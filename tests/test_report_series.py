@@ -223,7 +223,7 @@ class CompareRoute(unittest.TestCase):
     def test_the_series_report_route(self):
         st, _hdr, body = self.s.req("GET", "/api/classic/report/%s.html" % self.A)
         self.assertEqual(st, 200)
-        self.assertIn(b"A2DP test report", body)
+        self.assertIn(b"Music playback test report (A2DP)", body)
 
     def test_unknown_and_unsafe_names(self):
         self.assertEqual(self.s.req("GET", "/api/classic/compare/%s/nope.html" % self.A)[0], 404)

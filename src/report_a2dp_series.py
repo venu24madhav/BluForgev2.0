@@ -349,12 +349,14 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
     sections.append({"title": "Source files", "blocks": [{"type": "kv", "rows": src_rows}]})
 
     fw = S.get("dut_firmware")
+    plain = plain_a2dp(verdict, agg, runs, n_done, n_req, codecs)
     return {
-        "kind": "a2dp_series", "title": "A2DP test report",
+        "plain": plain,
+        "kind": "a2dp_series", "title": "Music playback test report (A2DP)",
         "subtitle": who + ((" - firmware %s" % fw) if fw else ""),
         "verdict": verdict,
         "filename": "BluForge_A2DP_%s_%s" % (_safe_name((name or addr) + (("_" + fw) if fw else "")), _stamp(S.get("started_at"))),
-        "footer": "BluForge %s | A2DP test report | %s" % (S.get("tool_version", "?"), who),
+        "footer": "BluForge %s | Music playback test report (A2DP) | %s" % (S.get("tool_version", "?"), who),
         "facts": [("Runs", "%d of %d" % (n_done, n_req)), ("Codec", ", ".join(codecs) or "n/a"), ("Firmware", fw or "not recorded"),
                   ("Started", _utc(S.get("started_at")))],
         "sections": sections,
@@ -365,6 +367,37 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
 
 
 # ------------------------------------------------------------------ before / after
+def plain_a2dp(verdict, agg, runs, n_done, n_req, codecs):
+    """The first page for a manager: does music play well on this earbud, in everyday words."""
+    med = lambda key: (agg.get(key) or {}).get("median") if (agg.get(key) or {}).get("n") else None  # noqa: E731
+    checks = [("pass" if n_done == n_req and n_done else "fail",
+               "It connected and played music in %d of %d tries." % (n_done, n_req))]
+    ready = med("ready_ms")
+    if ready is not None:
+        checks.append(("info", "It was ready to play %s after the phone started connecting." % (
+            ("%.1f s" % (ready / 1000.0)) if ready >= 1000 else "%d ms" % ready)))
+    tot = [sum((k["kpis"].get(x) or 0) for k in runs) for x in ("disconnects", "device_suspends", "radio_drops")]
+    checks.append(("pass" if not any(tot) else "warn",
+                   "No drop-outs: the music never stopped or disconnected." if not any(tot) else
+                   "Interruptions seen: %d disconnection(s), %d pause(s) asked for by the earbud, %d lost sound packet(s)." % tuple(tot)))
+    p50, p99 = med("delivery_p50_ms"), med("delivery_p99_ms")
+    if p50 is not None and p99 is not None:
+        checks.append(("info", "Sound reached the earbud in about %d ms; even the slowest pieces took %d ms." % (round(p50), round(p99))))
+    if codecs:
+        checks.append(("info", "Sound format used: %s." % ", ".join("SBC (the standard Bluetooth format)" if c == "SBC" else
+                                                                    "AAC (higher quality)" if c == "AAC" else c for c in codecs)))
+    lv = verdict["level"]
+    if lv == "invalid":
+        head, adv = "This test result cannot be trusted, so it says nothing about the earbud.", "Run the test again. " + verdict["detail"]
+    elif lv == "fail":
+        head, adv = "Music playback has a problem on this earbud.", "Look at the items above, then send this report to the earbud maker."
+    elif lv == "pass":
+        head, adv = "Music plays well on this earbud.", "Nothing to fix."
+    else:
+        head, adv = "Music plays on this earbud, but the test did not finish every run.", "Run the test again."
+    return {"headline": head, "checks": checks, "advice": adv}
+
+
 def build_compare(json_a, json_b, now=None, names=(None, None)):
     """Model of the comparison of two series: A = before (or device A), B = after (or device B)."""
     A, B = build(json_a, now=now, source_name=names[0]), build(json_b, now=now, source_name=names[1])

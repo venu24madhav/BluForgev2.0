@@ -28,7 +28,8 @@ class Hfp(unittest.TestCase):
         body, ct, name = bluforge_report.make(hfp([TC("A", "PASS"), TC("B", "NOT RUN")]), fmt="html")
         h = body.decode()
         self.assertIn("All 1 HFP test case that were run passed", h)
-        self.assertIn("Not run: B", h)
+        self.assertIn("1 check could not be run", h)
+        self.assertIn("In plain words", h)
         self.assertIn("HTWS006", h)
         self.assertIn("RING sent 2 times", h)
         self.assertTrue(name.startswith("BluForge_HFP_HTWS006_20261209T133327Z"))
@@ -53,6 +54,24 @@ class Hfp(unittest.TestCase):
     def test_pdf(self):
         body, ct, _ = bluforge_report.make(hfp([TC("A", "PASS")]), fmt="pdf")
         self.assertTrue(body.startswith(b"%PDF"))
+
+
+class Plain(unittest.TestCase):
+    def test_hfp_plain_lines_follow_the_run(self):
+        raw = hfp([TC("A", "PASS")], dut_answered=True, dut_hangup=True, sco_rx_bytes=1000, codec="mSBC", mic_msbc_frames_ok=50,
+                  operator={"present": True, "prompts": [{"id": "p1", "text": "Is it ringing?", "answer": "ringing"},
+                                                         {"id": "p2", "text": "Do you hear a tone?", "answer": "yes"}]})
+        h = bluforge_report.make(raw, fmt="html")[0].decode()
+        for line in ("Phone calls work on this earbud.", "It rang when a call came in.", "Pressing its button answered the call.",
+                     "could hear the call sound", "HD voice", "Nothing to fix."):
+            self.assertIn(line, h)
+        self.assertNotIn("PROBLEM</span>", h)
+        self.assertTrue(bluforge_report.make(raw, fmt="pdf")[0].startswith(b"%PDF"))
+
+    def test_pass_with_a_problem_line_never_says_nothing_to_fix(self):
+        h = bluforge_report.make(hfp([TC("A", "PASS")]), fmt="html")[0].decode()
+        self.assertIn("one point to look at", h)
+        self.assertNotIn("Nothing to fix", h)
 
 
 class Avrcp(unittest.TestCase):

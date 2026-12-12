@@ -79,11 +79,15 @@ td.c,th.c{text-align:center}td.r,th.r{text-align:right}
 .chart-title-center{text-align:center;font-size:16px;font-weight:700;margin:6px 0 10px}
 ul{margin:6px 0 6px 20px;padding:0}li{margin:3px 0}
 .footer{margin-top:18px;text-align:center;color:var(--muted);font-size:12px}
+.plain{border-top:5px solid var(--navy)}.plain-head{font-size:24px;font-weight:700;margin:2px 0 12px;line-height:1.25}
+.plain-list{list-style:none;margin:0;padding:0;display:grid;gap:9px;font-size:15px}.plain-list li{display:flex;gap:12px;align-items:baseline}
+.plain-list .chip{min-width:96px;text-align:center}.plain-advice{margin-top:14px;font-size:15px}
+.plain-note{margin-top:10px;font-size:12.5px;color:var(--muted)}
 @media (max-width:980px){.grid-4{grid-template-columns:1fr 1fr}.hero-top{display:block}.brand-logo{margin-top:14px}}
 @media print{body{background:#fff}.shell{max-width:none;padding:0}details.panel>summary::after{display:none}
 .hero,.card,.panel{box-shadow:none}.section,.card,.panel,.chart{break-inside:avoid}.data-table{font-size:10px}thead{display:table-header-group}
 .data-table th,.data-table td{padding:5px 7px}.grid-4{grid-template-columns:repeat(4,1fr)}
-.chip,.verdictbar,.card,.data-table th,tr.group th{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+.chip,.plain,.verdictbar,.card,.data-table th,tr.group th{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 """
 
 
@@ -195,6 +199,21 @@ def _panel(title, body, is_open=True):
         " open" if is_open else "", _e(title), body)
 
 
+# ------------------------------------------------------------------ plain-words page (for managers, before any detail)
+PLAIN_LABEL = {"pass": "OK", "fail": "PROBLEM", "warn": "NOT SURE", "na": "NOT CHECKED", "info": "INFO"}
+
+
+def plain_html(pl):
+    rows = "".join('<li><span class="chip chip-%s">%s</span><span>%s</span></li>' % (
+        CHIP.get(st, "neutral"), _e(PLAIN_LABEL.get(st, st.upper())), _e(txt)) for st, txt in pl.get("checks", []))
+    return ('<section class="section"><div class="panel plain"><div class="kicker">In plain words</div>'
+            '<div class="plain-head">%s</div><ul class="plain-list">%s</ul>%s%s</div></section>') % (
+        _e(pl["headline"]), rows,
+        ('<div class="plain-advice"><b>What to do: </b>%s</div>' % _e(pl["advice"])) if pl.get("advice") else "",
+        '<div class="plain-note">BluForge is a pre-check: it finds problems early. It does not replace the official Bluetooth '
+        'certification. The pages below give the technical detail for engineers.</div>')
+
+
 # ------------------------------------------------------------------ page
 def render_html(model):
     v = model["verdict"]
@@ -204,6 +223,8 @@ def render_html(model):
          '<div class="facts">%s</div>' % "".join("<span>%s: <b>%s</b></span>" % (_e(k), _e(val)) for k, val in model.get("facts", [])),
          '<div class="verdictbar vb-%s"><div class="vl">%s</div><div class="vd">%s</div>%s</div></section>' % (
              _e(v["level"]), _e(v["label"]), _e(v["detail"]), ('<div class="vs">%s</div>' % _e(v["sub"])) if v.get("sub") else "")]
+    if model.get("plain"):
+        p.append(plain_html(model["plain"]))
     cards = model.get("cards") or []
     if cards:
         p.append('<section class="section grid-4">')

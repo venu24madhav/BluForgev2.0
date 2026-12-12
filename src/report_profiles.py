@@ -76,7 +76,8 @@ def _tc_verdict(cases, other_fails, what, trust=()):
         by.setdefault(str(tc.get("verdict") or "").upper(), []).append(tc)
     ran = [tc for tc in cases if str(tc.get("verdict") or "").upper() != "NOT RUN"]
     nr = by.get("NOT RUN", [])
-    sub = ("Not run: " + "; ".join("%s (%s)" % (tc["id"], tc.get("evidence", "")) for tc in nr)) if nr else ""
+    sub = ("%d check%s could not be run by this tool (a limit of the test equipment, not a fault of the device); see the "
+           "test-case table below." % (len(nr), "" if len(nr) == 1 else "s")) if nr else ""
     if trust:
         return {"level": "invalid", "label": "RESULT NOT VALID", "detail": "This result must not be used: " + "; ".join(trust) + ".", "sub": sub}
     if by.get("FAIL") or other_fails:
@@ -296,7 +297,9 @@ def build_hfp(json_bytes, csv_bytes=None, now=None, source_name=None):
         src,
     ]
     fac = [("Codec", codec), ("Settings", settings), ("Test cases", "%d of %d passed" % (npass, len(ran))), ("Started", _utc(S.get("started_at")))]
-    return _model("hfp", "HFP call test report", S, verdict, fac, cards, findings, sections, "HFP")
+    m = _model("hfp", "Phone call test report (HFP)", S, verdict, fac, cards, findings, sections, "HFP")
+    m["plain"] = plain_hfp(S, verdict)
+    return m
 
 
 # ------------------------------------------------------------------ AVRCP: absolute volume set by BluForge
@@ -356,7 +359,17 @@ def build_avrcp_volume(json_bytes, csv_bytes=None, now=None, source_name=None):
         src,
     ]
     fac = [("Test case", tcid), ("Steps", str(len(steps))), ("Started", _utc(S.get("started_at")))]
-    return _model("avrcp-volume", "AVRCP volume test report", S, verdict, fac, cards, findings, sections, "AVRCP_volume")
+    m = _model("avrcp-volume", "Volume control test report (AVRCP)", S, verdict, fac, cards, findings, sections, "AVRCP_volume")
+    ok = len([s_ for s_ in steps if s_.get("verdict") == "pass"])
+    checks = [("pass" if steps and ok == len(steps) else "fail" if steps else "na",
+               "When the phone changed the volume, the earbud followed it: %d of %d times." % (ok, len(steps)))]
+    if ms:
+        checks.append(("info", "It reacted in %s on average (people notice delays above about 300 ms)." % _fmt(ms[len(ms) // 2], 0, "ms")))
+    if S.get("restored_volume") is not None:
+        checks.append(("info", "The earbud's volume was put back to where it was before the test."))
+    m["plain"] = _plain(verdict, "Volume control from the phone works on this earbud.", "Volume control from the phone has a problem.",
+                        checks, {"fail": "Send this report to the earbud maker: the earbud does not follow the phone's volume correctly."})
+    return m
 
 
 # ------------------------------------------------------------------ AVRCP: buttons pressed on the earbud
@@ -435,4 +448,81 @@ def build_avrcp_watch(json_bytes, csv_bytes=None, now=None, source_name=None):
         src,
     ]
     fac = [("Presses", str(len(presses))), ("Test cases", "%d of %d passed" % (npass, len(ran))), ("Started", _utc(S.get("started_at")))]
-    return _model("avrcp-watch", "AVRCP button test report", S, verdict, fac, cards, findings, sections, "AVRCP_buttons")
+    m = _model("avrcp-watch", "Earbud buttons test report (AVRCP)", S, verdict, fac, cards, findings, sections, "AVRCP_buttons")
+    m["plain"] = plain_buttons(S, verdict, presses, changed)
+    return m
+
+
+# ------------------------------------------------------------------ plain words (first page, for managers)
+PLAIN_KEYS = {"PLAY": "Play", "PAUSE": "Pause", "STOP": "Stop", "FORWARD": "Next track", "BACKWARD": "Previous track",
+              "FAST_FORWARD": "Fast forward", "REWIND": "Rewind", "VOLUME_UP": "Volume up", "VOLUME_DOWN": "Volume down"}
+
+
+def _plain(verdict, good, bad, checks, advice):
+    lv = verdict["level"]
+    if lv == "invalid":
+        head = "This test result cannot be trusted, so it says nothing about the earbud."
+        adv = "Run the test again. " + verdict["detail"]
+    elif lv == "fail":
+        head, adv = bad, advice.get("fail", "Look at the items marked PROBLEM, then send this report to the earbud maker.")
+    elif lv == "pass" and any(st == "fail" for st, _t in checks):
+        head, adv = good.rstrip(".") + ", with one point to look at.", "Look at the item marked PROBLEM and run the test again."
+    elif lv == "pass":
+        head, adv = good, advice.get("pass", "Nothing to fix.")
+    else:
+        head = good.rstrip(".") + ", but some checks were not finished."
+        adv = advice.get("warn", "Run the test again with someone at the earbud who answers every question on the screen.")
+    return {"headline": head, "checks": checks, "advice": adv}
+
+
+def _answer(S, word):
+    for p in _list(_dd(S.get("operator")).get("prompts")):
+        if word in str(p.get("text", "")).lower():
+            return p.get("answer")
+    return None
+
+
+def plain_hfp(S, verdict):
+    hd = "HD voice (wide-band)" if S.get("codec") == "mSBC" else "standard voice (narrow-band)" if S.get("codec") == "CVSD" else None
+    checks = [("pass" if S.get("slc_ok") else "fail", "The earbud connected to the phone for calls." if S.get("slc_ok") else
+               "The earbud did not connect for calls.")]
+    rang = _answer(S, "ringing")
+    checks.append(({"ringing": "pass", "not ringing": "fail"}.get(rang, "na"),
+                   {"ringing": "It rang when a call came in.", "not ringing": "It did not ring when a call came in."}.get(
+                       rang, "Ringing: nobody confirmed it on the screen.")))
+    checks.append(("pass" if S.get("dut_answered") else "warn",
+                   "Pressing its button answered the call." if S.get("dut_answered") else
+                   "The call was not answered from the earbud's button (the test answered it by itself)."))
+    heard = _answer(S, "hear")
+    checks.append(({"yes": "pass", "no": "fail"}.get(heard, "na"),
+                   {"yes": "The person wearing it could hear the call sound.", "no": "The person wearing it could NOT hear the call sound."}.get(
+                       heard, "Call sound: nobody confirmed hearing it.")))
+    mic_ok = bool(S.get("sco_rx_bytes")) and (S.get("codec") != "mSBC" or bool(S.get("mic_msbc_frames_ok")))
+    if S.get("sco_ms") is not None:
+        checks.append(("pass" if mic_ok else "fail", "Its microphone sent sound back to the phone." if mic_ok else
+                       "Its microphone sent no usable sound back."))
+    checks.append(("pass" if S.get("dut_hangup") else "na", "Pressing its button ended the call." if S.get("dut_hangup") else
+                   "Ending the call from the earbud was not tried."))
+    if hd:
+        checks.append(("info", "Call sound quality used: %s." % hd))
+    return _plain(verdict, "Phone calls work on this earbud.", "Phone calls have a problem on this earbud.", checks, {})
+
+
+def plain_buttons(S, verdict, presses, changed):
+    seen = set(_list(S.get("keys_seen_on_air")))
+    checks = []
+    for k in _list(S.get("expected")):
+        if k in PLAIN_KEYS:
+            checks.append(("pass" if k in seen else "fail", "%s button: %s." % (PLAIN_KEYS[k], "works" if k in seen else "no signal from the earbud")))
+    for k in sorted(seen - set(_list(S.get("expected")))):
+        checks.append(("pass", "%s button: works." % PLAIN_KEYS.get(k, k.title())))
+    late = [p for p in presses if _num(p.get("released_after_s")) is None or p["released_after_s"] > 2.0]
+    if presses:
+        checks.append(("fail" if late else "pass", "Every press was clean (no button got stuck)." if not late else
+                       "%d press(es) were not let go properly: the phone could see the button as stuck." % len(late)))
+    checks.append(("pass" if changed else "na", "Its own volume buttons tell the phone the new volume." if changed else
+                   "Volume buttons: not pressed during the test."))
+    if not checks:
+        checks.append(("na", "No button was pressed during the test."))
+    return _plain(verdict, "The earbud's buttons work.", "Some of the earbud's buttons have a problem.", checks,
+                  {"warn": "Run the test again, press every button once, and click 'done' on the screen."})

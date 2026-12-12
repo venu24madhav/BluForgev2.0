@@ -184,6 +184,18 @@ def render_pdf(model, now=None):
     d.space(4)
     v = model["verdict"]
     d.banner(v["label"], v["detail"], color=COLORS.get(v["level"], "#57606a"), sub=v.get("sub", ""))
+    pl = model.get("plain")
+    if pl:
+        import report_theme
+        d.heading("In plain words", keep=80)
+        d.paragraph(pl["headline"], size=12, bold=True, color="#0b2545", keep=20)
+        d.table([("", 1.6, "c"), ("", 12.0, "l")],
+                [[{"text": report_theme.PLAIN_LABEL.get(st, st.upper()), "status": st}, {"text": txt}] for st, txt in pl.get("checks", [])],
+                size=9.0, header=False)
+        if pl.get("advice"):
+            d.paragraph("What to do: " + pl["advice"], size=9.5, bold=True, keep=0)
+        d.paragraph("BluForge is a pre-check: it finds problems early. It does not replace the official Bluetooth certification. "
+                    "The pages that follow give the technical detail for engineers.", size=8.2, color="#57606a", keep=0)
     if model.get("findings"):
         d.heading("Key findings", keep=60)
         d.bullets([(" ".join(f) if isinstance(f, (tuple, list)) else str(f)) for f in model["findings"]], size=8.6)
