@@ -101,10 +101,13 @@ def connect_split(k, ph):
     return ans, sec, max(0.0, ready - ans - sec)
 
 
-CONNECT_DESC = ("How long the DUT took to be ready to play, split into its three parts. 1) Answering the call: BluForge calls the DUT, "
-                "and the DUT only listens for calls every so often (its own setting, often every 1.28 s), so this part changes from run to "
-                "run and is set by the DUT, not by BluForge. 2) Security: the DUT proves it is the paired device and the link is encrypted. "
-                "3) Audio set-up and the rest: the music connection is agreed and the computer's sound system gets ready. Shorter is better.")
+CONNECT_DESC = ("How long the DUT took to be ready to play, split into its three phases, from the Bluetooth controller's own events "
+                "(kernel time stamps). 1) Paging: BluForge's radio sends a connection request (Bluetooth 'page', HCI Create Connection) "
+                "and waits until the link is up (HCI Connection Complete). The DUT only listens for connection requests in short "
+                "page-scan windows, once per page-scan interval: up to 1.28 s in page-scan repetition mode R1, up to 2.56 s in R2. "
+                "The DUT chooses this interval, so this phase varies from run to run and is set by the DUT, not by BluForge. "
+                "2) Security: link-key authentication and encryption (to HCI Encryption Change). 3) Profile set-up and the rest: "
+                "the A2DP stream is configured (AVDTP) and the host's sound system gets ready. Shorter is better.")
 
 
 def sections(agg, runs, run_ids, samples_by_run, codecs, phases_by_run=None):
@@ -113,18 +116,18 @@ def sections(agg, runs, run_ids, samples_by_run, codecs, phases_by_run=None):
     splits = [connect_split(k, phases_by_run.get(i)) for i, k in zip(run_ids, runs)]
     if any(splits):
         groups, notes = [], []
-        names = ("DUT answering the call", "Security", "Audio set-up and the rest", "Ready to play (total)")
+        names = ("Paging (DUT answers the connection request)", "Security", "Profile set-up and the rest", "Ready to play (total)")
         cols = (NAVY, AMBER, LIGHT, GREEN)
         for i, k, sp in zip(run_ids, runs, splits):
             ph = phases_by_run.get(i) or {}
             vals = list(sp) + [_v(k, "ready_ms")] if sp else [None, None, None, _v(k, "ready_ms")]
             groups.append({"label": "Run %s" % i, "bars": [{"name": n, "color": c, "value": v} for n, c, v in zip(names, cols, vals)]})
             if not sp and _v(k, "connect_ms") is None:
-                notes.append("Run %s: the DUT connected to BluForge by itself, so there was no call to answer and only the total is shown." % i)
+                notes.append("Run %s: the DUT connected to BluForge by itself (it paged BluForge), so BluForge sent no connection request and only the total is shown." % i)
             elif not sp:
                 notes.append("Run %s: the split was not recorded." % i)
             if ph.get("failed_pages"):
-                notes.append("Run %s: the DUT missed %d call(s) before it answered; the waiting time of those is included." % (i, ph["failed_pages"]))
+                notes.append("Run %s: %d connection request(s) ended in a page timeout before the DUT answered one; their waiting time is included in the paging time." % (i, ph["failed_pages"]))
         conn_blocks = [{"type": "bars", "spec": {"title": "Time to be ready to play, by run", "unit": "ms", "decimals": 0,
                                                  "desc": CONNECT_DESC, "groups": groups}}]
         if notes:

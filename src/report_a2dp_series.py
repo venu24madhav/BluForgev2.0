@@ -370,7 +370,7 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
 
 
 # ------------------------------------------------------------------ before / after
-PLAIN_ERRORS = (("page-timeout", "the DUT never answered BluForge's call (it did not respond within Bluetooth's waiting time)"),
+PLAIN_ERRORS = (("page-timeout", "page timeout: the DUT did not respond to BluForge's connection request within the page timeout (5.12 s, the Linux default that BluForge's radios use)"),
                 ("connection-refused", "the DUT refused the connection"),
                 ("no A2DP profile for codec", "the DUT does not offer the sound format that was asked for"),
                 ("Host is down", "the DUT did not answer (switched off, out of range or connected to another device?)"))
@@ -407,8 +407,8 @@ def plain_a2dp(verdict, agg, runs, n_done, n_req, codecs, splits=(), errors=()):
             ans = sorted(sp[0] for sp in sp_ok)
             tot = sorted(sum(sp) for sp in sp_ok)
             a_, t_ = ans[len(ans) // 2], tot[len(tot) // 2]
-            txt += (" %s the DUT answering BluForge's call: %.1f s of %.1f s%s. How often the DUT listens for a call is set "
-                    "by the DUT, not by BluForge." % ("Most of it is" if a_ > t_ / 2 else "Part of it is", a_ / 1000.0, t_ / 1000.0,
+            txt += (" %s paging, the time the DUT took to answer BluForge's connection request: %.1f s of %.1f s%s. How often "
+                    "the DUT listens for connection requests (its page-scan interval) is set by the DUT, not by BluForge." % ("Most of it is" if a_ > t_ / 2 else "Part of it is", a_ / 1000.0, t_ / 1000.0,
                                                     "" if len(sp_ok) > 1 else " in the one run where it was measured"))
         checks.append(("info", txt))
     tot = [sum((k["kpis"].get(x) or 0) for k in runs) for x in ("disconnects", "device_suspends", "radio_drops")]
