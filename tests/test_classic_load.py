@@ -116,7 +116,7 @@ class FakeBZ:
 
     def drop(self):
         self.connected = False
-        self.cb("props", self.dev_path(ADDR), None, {"Connected": False})
+        self.cb("props", self.dev_path(ADDR), bc.IF_DEVICE, {"Connected": False})
 
 
 class FakeAudio:
@@ -314,6 +314,27 @@ class LoadMode(unittest.TestCase):
         self.assertEqual(sm["test"], "a2dp")
         self.assertIn("reconnect failed", " ".join(sm["fail_reasons"]))
 
+    def test_remote_control_channel_reset_is_not_a_disconnect(self):
+        def flap(bz):            # MediaControl1 (AVRCP) on the device path flips off and on when the stream starts; the link stays up
+            bz.cb("props", bz.dev_path(ADDR), "org.bluez.MediaControl1", {"Connected": False})
+            bz.cb("props", bz.dev_path(ADDR), "org.bluez.MediaControl1", {"Connected": True})
+        with mock.patch.object(FakeBZ, "drop", flap):
+            rc, sm = run_job(["a2dp", ADDR, "-t", "1", "--interval", "0.02"], [None], drop_at=3)
+        self.assertEqual((rc, sm["disconnects"]), (0, 0))
+
+    def test_device_deleted_by_bluez_is_a_disconnect(self):
+        def gone(bz):            # an unbonded device: BlueZ removes the whole object, with no Connected=false first
+            bz.connected = False
+            bz.cb("removed", bz.dev_path(ADDR), [bc.IF_DEVICE, "org.freedesktop.DBus.Properties"], None)
+        with mock.patch.object(FakeBZ, "drop", gone):
+            rc, sm = run_job(["a2dp", ADDR, "-t", "1", "--interval", "0.02"], [None], drop_at=3)
+        self.assertGreaterEqual(sm["disconnects"], 1)
+        self.assertIn("link lost", " ".join(sm["fail_reasons"]))
+
+    def test_a_real_link_drop_is_still_a_disconnect(self):
+        rc, sm = run_job(["a2dp", ADDR, "-t", "1", "--interval", "0.02"], [None], drop_at=3)
+        self.assertGreaterEqual(sm["disconnects"], 1)
+
     def test_a2dp_test_still_judges_xruns(self):
         rc, sm = run_job(["a2dp", ADDR, "-t", "1", "--interval", "0.02"], [None], drop_at=10 ** 6, xruns=50)
         self.assertEqual(rc, 2)
@@ -489,6 +510,13 @@ class InternalReceiver(unittest.TestCase):
     def test_codec_choice_on_pulseaudio_falls_back_to_the_negotiated_one(self):
         card = bc.parse_pa_card(PA_CARDS, TAG)
         self.assertEqual(bc.pick_a2dp_profile(card, "sbc"), "a2dp-sink")
+        xq = {"backend": "pulse", "profiles": {"a2dp-sink": {}, "a2dp-sink-sbc_xq": {}}}
+        self.assertEqual(bc.pick_a2dp_profile(xq, "sbc"), "a2dp-sink")          # plain SBC must not pick SBC-XQ
+        self.assertEqual(bc.pick_a2dp_profile(xq, "sbc_xq"), "a2dp-sink-sbc_xq")
+        pwx = {"backend": "pipewire", "profiles": {"a2dp-sink": {}, "a2dp-sink-sbc_xq": {}}}    # the SD-319Pro on PipeWire
+        self.assertEqual(bc.pick_a2dp_profile(pwx, "sbc"), "a2dp-sink")
+        pws = {"backend": "pipewire", "profiles": {"a2dp-sink": {}, "a2dp-sink-sbc": {}, "a2dp-sink-aac": {}}}
+        self.assertEqual(bc.pick_a2dp_profile(pws, "sbc"), "a2dp-sink-sbc")
         self.assertEqual(bc.pick_a2dp_profile(card, "aac"), "a2dp-sink")
         pw = {"backend": "pipewire", "profiles": {"a2dp-sink": {}, "a2dp-sink-sbc": {}, "a2dp-sink-aac": {}}}
         self.assertEqual(bc.pick_a2dp_profile(pw, "aac"), "a2dp-sink-aac")      # PipeWire still honours the choice
@@ -785,3 +813,26 @@ class LinkLocalArguments(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StreamerStops(unittest.TestCase):
+    def test_stop_returns_when_the_player_stops_reading(self):
+        """The DUT dropped: pw-cat stops reading its pipe. stop() must not hang (it once waited forever on the stuck write)."""
+        import subprocess
+        import threading
+
+        class A:
+            def playback_cmd(self, *a):
+                return ["sleep", "30"]                       # never reads stdin
+
+            def popen(self, cmd, **kw):
+                return subprocess.Popen(cmd, **kw)
+        st = bc.Streamer(A(), "x", b"\0" * 4 * 48000 * 5, 48000, 2, 100, "t")
+        st.start()
+        time.sleep(1.0)                                      # long enough to fill the pipe and block a plain write
+        t0 = time.time()
+        done = threading.Event()
+        threading.Thread(target=lambda: (st.stop(), done.set()), daemon=True).start()
+        self.assertTrue(done.wait(10), "Streamer.stop() hung")
+        self.assertLess(time.time() - t0, 8)
+        self.assertFalse(st.is_alive())

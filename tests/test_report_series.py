@@ -100,6 +100,18 @@ class SeriesReport(unittest.TestCase):
         m = RS.build(_bytes(doc))
         self.assertIn("no limit was set", m["verdict"]["sub"])
 
+    def test_a_disconnection_is_a_problem_on_the_plain_page(self):
+        doc = copy.deepcopy(self.doc)
+        doc["runs"][0]["summary"]["disconnects"] = 1
+        m = RS.build(_bytes(_restore(doc)))
+        checks = m["plain"]["checks"]
+        self.assertIn(("fail", "The DUT disconnected 1 time(s) while music was playing; the music stopped there."),
+                      [tuple(c) for c in checks])
+        self.assertNotIn("No drop-outs", json.dumps(checks))
+        self.assertIn("covers only the part before the disconnection", _texts(m))
+        clean = json.dumps(RS.build(_bytes(self.doc))["plain"]["checks"])
+        self.assertIn("No drop-outs", clean)
+
     def test_a_disconnected_start_is_claimed_only_when_every_run_connected_afresh(self):
         self.assertIn("Every run started from a disconnected DUT", _texts(RS.build(_bytes(self.doc))))
         doc = copy.deepcopy(self.doc)

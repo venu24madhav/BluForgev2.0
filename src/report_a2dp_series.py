@@ -352,7 +352,8 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
     fw = S.get("dut_firmware")
     plain = plain_a2dp(verdict, agg, runs, n_done, n_req, codecs,
                        [V.connect_split(k, phases_by_run.get(i)) for i, k in zip(run_ids, runs)],
-                       [(m.get("index"), str(m.get("error"))) for m in rows_meta if m.get("error")])
+                       [(m.get("index"), str(m.get("error"))) for m in rows_meta if m.get("error")],
+                       sum(int((ph or {}).get("failed_pages") or 0) for ph in phases_by_run.values()))
     return {
         "plain": plain,
         "kind": "a2dp_series", "title": "Music playback test report (A2DP)",
@@ -391,7 +392,7 @@ def plain_error(err):
     return "it stopped with: " + err
 
 
-def plain_a2dp(verdict, agg, runs, n_done, n_req, codecs, splits=(), errors=()):
+def plain_a2dp(verdict, agg, runs, n_done, n_req, codecs, splits=(), errors=(), missed_pages=0):
     """The first page for a manager: does music play well on this DUT, in everyday words."""
     med = lambda key: (agg.get(key) or {}).get("median") if (agg.get(key) or {}).get("n") else None  # noqa: E731
     checks = [("pass" if n_done == n_req and n_done else "fail",
@@ -410,11 +411,18 @@ def plain_a2dp(verdict, agg, runs, n_done, n_req, codecs, splits=(), errors=()):
             txt += (" %s paging, the time the DUT took to answer BluForge's connection request: %.1f s of %.1f s%s. How often "
                     "the DUT listens for connection requests (its page-scan interval) is set by the DUT, not by BluForge." % ("Most of it is" if a_ > t_ / 2 else "Part of it is", a_ / 1000.0, t_ / 1000.0,
                                                     "" if len(sp_ok) > 1 else " in the one run where it was measured"))
+            if missed_pages:
+                txt += (" In total %d connection request(s) got no answer within the page timeout (5.12 s each) before the DUT "
+                        "answered one; that waiting is included." % missed_pages)
         checks.append(("info", txt))
     tot = [sum((k["kpis"].get(x) or 0) for k in runs) for x in ("disconnects", "device_suspends", "radio_drops")]
-    checks.append(("pass" if not any(tot) else "warn",
-                   "No drop-outs: the music never stopped or disconnected." if not any(tot) else
-                   "Interruptions seen: %d disconnection(s), %d pause(s) asked for by the DUT, %d lost sound packet(s)." % tuple(tot)))
+    if tot[0]:
+        # a disconnection during the music fails the run (the test allows none): say so plainly, never "not sure"
+        checks.append(("fail", "The DUT disconnected %d time(s) while music was playing; the music stopped there." % tot[0]))
+    if tot[1] or tot[2]:
+        checks.append(("warn", "Interruptions seen: %d pause(s) asked for by the DUT, %d lost sound packet(s)." % (tot[1], tot[2])))
+    if not any(tot):
+        checks.append(("pass", "No drop-outs: the music never stopped or disconnected."))
     p50, p99 = med("delivery_p50_ms"), med("delivery_p99_ms")
     if p50 is not None and p99 is not None:
         checks.append(("info", "Sound reached the DUT in about %d ms; even the slowest pieces took %d ms." % (round(p50), round(p99))))

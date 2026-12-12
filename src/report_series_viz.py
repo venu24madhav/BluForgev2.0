@@ -82,7 +82,9 @@ def findings(verdict, agg, runs, codecs, run_ids, n_done, n_req, fresh):
         f.append(("Weakest moment:", "In the weakest second the DUT's link took %.1f %% of the normal rate of the run." % wk))
     tot = [sum((k["kpis"].get(x) or 0) for k in runs) for x in ("disconnects", "device_suspends", "radio_drops")]
     f.append(("Stability:", "%d disconnect(s), %d pause(s) asked for by the DUT and %d radio drop(s) across %d run(s); the stream was active %s of the time." % (
-        tot[0], tot[1], tot[2], len(runs), ("%.1f %%" % _med(agg, "active_pct")) if _med(agg, "active_pct") is not None else "n/a")))
+        tot[0], tot[1], tot[2], len(runs), ("%.1f %%" % _med(agg, "active_pct")) if _med(agg, "active_pct") is not None else "n/a")
+        + (" A run in which the DUT disconnected stops there, so its active time covers only the part before the disconnection."
+           if tot[0] else "")))
     if n_done < n_req:
         f.append(("Incomplete:", "only %d of %d runs finished." % (n_done, n_req)))
     return f

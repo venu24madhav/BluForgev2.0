@@ -816,9 +816,15 @@ def local_adapter_tags(bz):
 def pick_a2dp_profile(card, codec=None):
     names = list((card.get("profiles") or {}).keys())
     if codec:
+        # exact name only: "sbc" must not pick "a2dp-sink-sbc_xq" (a different, higher-rate SBC setting)
+        want = codec.lower().replace("-", "_")
         for n in names:
-            if n.startswith("a2dp-sink") and codec.lower() in n.lower():
+            if n.startswith("a2dp-sink") and n.lower().replace("-", "_") == "a2dp_sink_" + want:
                 return n
+        if want == "sbc" and "a2dp-sink" in names:
+            # PipeWire names only the non-default codecs (a2dp-sink-sbc_xq, a2dp-sink-aac, ...): with no a2dp-sink-sbc listed, SBC is the
+            # codec of the plain profile. SBC is mandatory for every A2DP sink; the codec actually used is reported in the result anyway.
+            return "a2dp-sink"
         if card.get("backend") == "pulse" and "a2dp-sink" in names:
             # PulseAudio has one A2DP profile and negotiates the codec with the receiver itself
             say("!", "PulseAudio cannot force the %s codec: using whatever it negotiates with the receiver "
@@ -902,30 +908,47 @@ class Streamer(threading.Thread):
                                 stderr=subprocess.PIPE)
         self.pcm = pcm
         self.error = None
+        self.halt = threading.Event()
 
     def run(self):
+        # Non-blocking writes with a short wait: when the sink vanishes (the DUT dropped) pw-cat stops reading, and a blocking
+        # write would hang this thread forever - and stop() with it, because closing the pipe waits for the stuck write.
         chunk = 48000 * 4 // 10                # 100 ms of 48k stereo s16
         view = memoryview(self.pcm)
         try:
-            while not STOP.is_set():
-                for i in range(0, len(view), chunk):
-                    if STOP.is_set():
+            fd = self.proc.stdin.fileno()
+            os.set_blocking(fd, False)
+            while not (STOP.is_set() or self.halt.is_set()):
+                pos = 0
+                while pos < len(view):
+                    if STOP.is_set() or self.halt.is_set():
                         return
-                    self.proc.stdin.write(view[i:i + chunk])
-                    self.proc.stdin.flush()
+                    if not select.select([], [fd], [], 0.2)[1]:
+                        continue
+                    try:
+                        pos += os.write(fd, view[pos:pos + chunk])
+                    except BlockingIOError:
+                        pass
         except (BrokenPipeError, ValueError, OSError) as e:
             self.error = "audio writer stopped: %s" % e
 
     def stop(self):
-        try:
-            self.proc.stdin.close()
-        except Exception:
-            pass
+        self.halt.set()
+        if self.is_alive() and self is not threading.current_thread():
+            self.join(timeout=2)
         try:
             self.proc.terminate()
             self.proc.wait(timeout=3)
         except Exception:
-            self.proc.kill()
+            try:
+                self.proc.kill()
+                self.proc.wait(timeout=3)
+            except Exception:
+                pass
+        try:
+            self.proc.stdin.close()
+        except Exception:
+            pass
 
     def alive(self):
         return self.proc.poll() is None
@@ -1921,7 +1944,9 @@ def job_a2dp(a, bz):
         return hs or None
 
     def on_sig(kind, path, i, changed):
-        if kind == "props" and path == dp and "Connected" in changed:
+        # Device1 only: MediaControl1 (AVRCP) on the same object path has its own "Connected", which flips off and on when the
+        # stream (re)starts; counting it made every run show one disconnect that never happened on the radio link.
+        if kind == "props" and path == dp and i == IF_DEVICE and "Connected" in changed:
             state["connected"] = bool(changed["Connected"])
             if not changed["Connected"]:
                 state["disconnects"] += 1
@@ -1939,6 +1964,13 @@ def job_a2dp(a, bz):
                 rec.event("volume", value=changed["Volume"])
         elif kind == "removed" and path.startswith(dp) and "/fd" in path:
             rec.event("transport_removed")
+        elif kind == "removed" and path == dp and IF_DEVICE in (i or ()):
+            # BlueZ deletes a device it holds no bond for (a temporary device) when its link drops, often without a
+            # Connected=false first: that is a disconnect too, or the run would stream into nothing and never reconnect
+            if state["connected"]:
+                state["connected"] = False
+                state["disconnects"] += 1
+                rec.event("disconnect", device_removed=True)
     sub_ids = bz.subscribe(on_sig)
 
     def on_key(k):
@@ -1968,6 +2000,7 @@ def job_a2dp(a, bz):
         """connect -> audio card -> A2DP profile -> sink. Returns info dict."""
         info = {}
         t0 = time.time()
+        ensure_device(bz, addr)                    # BlueZ may have deleted an unbonded device when its link dropped
         if not bz.get(dp, IF_DEVICE, "Connected"):
             say("*", "connecting %s via hci%d" % (addr, bz.hci))
             info["connect_ms"] = round(do_connect(bz, addr, a.connect_timeout, prefer_bredr=True), 1)
@@ -2146,7 +2179,7 @@ def job_a2dp(a, bz):
                 state["connected"] = False          # falls into the bring-up path below
             if not state["connected"]:
                 if not (a.reconnect or load):
-                    failures.append("link lost (DUT disconnected) and reconnect is off")
+                    failures.append("link lost: the DUT disconnected during the stream")
                     break
                 streamer.stop()
                 xr.stop()
