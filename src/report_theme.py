@@ -211,7 +211,7 @@ def plain_html(pl):
         _e(pl["headline"]), rows,
         ('<div class="plain-advice"><b>What to do: </b>%s</div>' % _e(pl["advice"])) if pl.get("advice") else "",
         '<div class="plain-note">BluForge is a pre-check: it finds problems early. It does not replace the official Bluetooth '
-        'certification. The pages below give the technical detail for engineers.</div>')
+        'certification. DUT = device under test: the Bluetooth product being tested. The pages below give the technical detail for engineers.</div>')
 
 
 # ------------------------------------------------------------------ page

@@ -101,11 +101,11 @@ class SeriesReport(unittest.TestCase):
         self.assertIn("no limit was set", m["verdict"]["sub"])
 
     def test_a_disconnected_start_is_claimed_only_when_every_run_connected_afresh(self):
-        self.assertIn("Every run started from a disconnected earbud", _texts(RS.build(_bytes(self.doc))))
+        self.assertIn("Every run started from a disconnected DUT", _texts(RS.build(_bytes(self.doc))))
         doc = copy.deepcopy(self.doc)
         doc["runs"][1]["summary"]["connect_ms"] = None                      # this run found the device already connected
         t = _texts(RS.build(_bytes(_restore(doc))))
-        self.assertNotIn("Every run started from a disconnected earbud", t)
+        self.assertNotIn("Every run started from a disconnected DUT", t)
         self.assertIn("not every run started from a disconnected device", t)
 
     def test_a_series_that_stopped_early_is_incomplete(self):

@@ -62,7 +62,7 @@ class Plain(unittest.TestCase):
                   operator={"present": True, "prompts": [{"id": "p1", "text": "Is it ringing?", "answer": "ringing"},
                                                          {"id": "p2", "text": "Do you hear a tone?", "answer": "yes"}]})
         h = bluforge_report.make(raw, fmt="html")[0].decode()
-        for line in ("Phone calls work on this earbud.", "It rang when a call came in.", "Pressing its button answered the call.",
+        for line in ("Phone calls work on this DUT.", "It rang when a call came in.", "Pressing its button answered the call.",
                      "could hear the call sound", "HD voice", "Nothing to fix."):
             self.assertIn(line, h)
         self.assertNotIn("PROBLEM</span>", h)

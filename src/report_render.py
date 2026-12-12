@@ -195,7 +195,7 @@ def render_pdf(model, now=None):
         if pl.get("advice"):
             d.paragraph("What to do: " + pl["advice"], size=9.5, bold=True, keep=0)
         d.paragraph("BluForge is a pre-check: it finds problems early. It does not replace the official Bluetooth certification. "
-                    "The pages that follow give the technical detail for engineers.", size=8.2, color="#57606a", keep=0)
+                    "DUT = device under test: the Bluetooth product being tested. The pages that follow give the technical detail for engineers.", size=8.2, color="#57606a", keep=0)
     if model.get("findings"):
         d.heading("Key findings", keep=60)
         d.bullets([(" ".join(f) if isinstance(f, (tuple, list)) else str(f)) for f in model["findings"]], size=8.6)

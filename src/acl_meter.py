@@ -39,6 +39,8 @@ HCI_DEV_NONE = 0xFFFF
 MON_EVENT_PKT, MON_ACL_TX, MON_ACL_RX, MON_SCO_TX, MON_SCO_RX = 3, 4, 5, 6, 7
 EVT_DISCONN_COMPLETE, EVT_CONN_COMPLETE, EVT_NUM_COMPLETED, EVT_LE_META = 0x05, 0x03, 0x13, 0x3E
 EVT_FLUSH_OCCURRED = 0x11
+EVT_ENCRYPT_CHANGE = 0x08
+OP_CREATE_CONN = 0x0405              # HCI Create Connection (BR/EDR page)
 PB_START_NOFLUSH, PB_CONT, PB_START_FLUSH, PB_COMPLETE = 0, 1, 2, 3
 MON_COMMAND_PKT = 2
 EVT_CMD_COMPLETE, EVT_CMD_STATUS, EVT_INQUIRY_COMPLETE = 0x0E, 0x0F, 0x01
@@ -152,6 +154,8 @@ class AclMeter(threading.Thread):
         # Stream starts asked for by the host: one dict per AVDTP START command the host sent, filled in as the device answers
         # and as the first audio packet after it is sent and acknowledged (see start_report()).
         self.starts = []
+        # Connection set-up, phase by phase (see connect_phases()): one dict per Create Connection the host sent
+        self.pages = []
 
     # ------------------------------------------------------------- lifecycle
     def open(self):
@@ -295,6 +299,8 @@ class AclMeter(threading.Thread):
             self.last_ts = ts
             if opcode == MON_COMMAND_PKT and len(payload) >= 3:
                 opc = struct.unpack_from("<H", payload, 0)[0]
+                if opc == OP_CREATE_CONN and len(payload) >= 9:
+                    self.pages.append({"addr": ":".join("%02X" % b for b in reversed(payload[3:9])), "page": ts})
                 spec = OP_ACTIVITY.get(opc)
                 if spec is not None:
                     kind, on = spec
@@ -363,9 +369,21 @@ class AclMeter(threading.Thread):
                     self.addr_of.pop(h, None)
                     self.cur.pop((True, h), None)
                     self.cur.pop((False, h), None)
-                elif evt == EVT_CONN_COMPLETE and len(body) >= 9 and body[0] == 0:
+                elif evt == EVT_CONN_COMPLETE and len(body) >= 9:
                     h = struct.unpack_from("<H", body, 1)[0] & 0x0FFF
-                    self.addr_of[h] = ":".join("%02X" % b for b in reversed(body[3:9]))
+                    a = ":".join("%02X" % b for b in reversed(body[3:9]))
+                    for p in reversed(self.pages):                   # the page this completes (successfully or not)
+                        if p["addr"] == a and "link" not in p:
+                            p.update(link=ts, status=body[0], handle=h)
+                            break
+                    if body[0] == 0:
+                        self.addr_of[h] = a
+                elif evt == EVT_ENCRYPT_CHANGE and len(body) >= 4 and body[0] == 0 and body[3]:
+                    h = struct.unpack_from("<H", body, 1)[0] & 0x0FFF
+                    for p in reversed(self.pages):
+                        if p.get("handle") == h and p.get("status") == 0 and "secure" not in p:
+                            p["secure"] = ts
+                            break
                 elif evt == EVT_LE_META and body:
                     if body[0] in LE_ADV_REPORTS:
                         self.le_reports += 1
@@ -405,6 +423,24 @@ class AclMeter(threading.Thread):
             self.feed(opcode, data[6:6 + ln], ts)
 
     # ------------------------------------------------------------- integrity
+    def connect_phases(self, addr):
+        """How BluForge's own connection to `addr` was spent, from the controller's events (kernel clock):
+        answer_ms = paging, from Create Connection until the link is up (how long the DUT took to answer the call: mostly its
+        page-scan interval); security_ms = link up until encryption is on (link key check + encryption). Failed pages before
+        the one that worked are counted. None when no page to `addr` was seen (the DUT connected to us, or the meter started late)."""
+        addr = addr.upper()
+        with self.lock:
+            tries = [p for p in self.pages if p["addr"] == addr and "link" in p]
+        ok = [p for p in tries if p.get("status") == 0]
+        if not ok:
+            return {"seen": bool(tries), "failed_pages": len(tries), "answer_ms": None, "security_ms": None} if tries else None
+        p = ok[0]
+        failed = [q for q in tries if q["page"] < p["page"]]
+        first = failed[0]["page"] if failed else p["page"]
+        return {"seen": True, "failed_pages": len(failed),
+                "answer_ms": round((p["link"] - first) / 1e6, 1),
+                "security_ms": round((p["secure"] - p["link"]) / 1e6, 1) if p.get("secure") else None}
+
     def integrity(self):
         """Can the numbers be trusted? The kernel does not report dropped monitor frames, so loss is detected from
         invariants of the data itself: a dropped transmit frame shows up as a completion with nothing to match, and a

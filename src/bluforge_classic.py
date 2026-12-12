@@ -1972,6 +1972,8 @@ def job_a2dp(a, bz):
             say("*", "connecting %s via hci%d" % (addr, bz.hci))
             info["connect_ms"] = round(do_connect(bz, addr, a.connect_timeout, prefer_bredr=True), 1)
             say("+", "connected in %.0f ms" % info["connect_ms"])
+            if hasattr(meter, "connect_phases"):
+                info["connect_phases"] = meter.connect_phases(addr)
         card = wait_for(lambda: au.card_for(addr), 20)
         if not card and not STOP.is_set():
             # the audio profile can lose a race with the link right after pairing: one clean reconnect fixes it
@@ -1982,6 +1984,8 @@ def job_a2dp(a, bz):
                 pass
             wait_for(lambda: not bz.get(dp, IF_DEVICE, "Connected"), 8)
             info["connect_ms"] = round(do_connect(bz, addr, a.connect_timeout, prefer_bredr=True), 1)
+            if hasattr(meter, "connect_phases"):
+                info["connect_phases"] = meter.connect_phases(addr)
             card = wait_for(lambda: au.card_for(addr), 20)
         if not card:
             die("connected, but the sound server created no audio card for %s within 20 s (does the DUT "
@@ -2277,6 +2281,7 @@ def job_a2dp(a, bz):
         "test": "load" if load else "a2dp", "addr": addr, "hci": bz.hci, "duration_s": dur, "source": a.source, "media": media,
         "codec": tp.get("codec"), "codec_detail": tp.get("sbc") or tp.get("config_hex"),
         "profile": info.get("profile"), "setup_ms": first_info.get("ready_ms"), "connect_ms": first_info.get("connect_ms"),
+        "connect_phases": first_info.get("connect_phases"),
         "stream_start": stream_start,
         "dut_firmware": getattr(a, "dut_firmware", None), "distance_m": getattr(a, "distance_m", None),
         "setup_note": getattr(a, "setup_note", None),

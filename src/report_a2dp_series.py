@@ -152,7 +152,7 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
 
     # ---- verdict
     judged = [key for key in LIMITS if _num(T.get(LIMITS[key][0])) is not None]
-    fails = [str(x) for x in _list(S.get("fail_reasons"))]
+    fails = [_explain(str(x)) for x in _list(S.get("fail_reasons"))]
     sub = []
     if not judged:
         sub.append("no limit was set, so no KPI was judged: the figures are reported for comparison")
@@ -291,7 +291,8 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
     done_runs = [r for r in _list(doc.get("runs")) if isinstance(r, dict) and isinstance(r.get("summary"), dict)]
     run_ids = [r.get("index") for r in done_runs][:len(runs)]
     samples_by_run = {r.get("index"): [s for s in _list(r.get("samples")) if isinstance(s, dict)] for r in done_runs}
-    viz = V.sections(agg, runs, run_ids, samples_by_run, codecs)
+    phases_by_run = {r.get("index"): _dd(r.get("summary")).get("connect_phases") for r in done_runs}
+    viz = V.sections(agg, runs, run_ids, samples_by_run, codecs, phases_by_run)
     stab_rows = []
     for i, k in zip(run_ids, runs):
         kk = k["kpis"]
@@ -305,7 +306,7 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
         stab_rows.append(row)
     stability = {"title": "Stability", "blocks": [
         {"type": "para", "text": "Counts per run. Green = none, amber = at least one (or the stream active less than 95 % of the time)."},
-        {"type": "table", "columns": [("Run", 1.2, "l"), ("Disconnects", 1.6, "c"), ("Pauses asked for by the earbud", 2.4, "c"),
+        {"type": "table", "columns": [("Run", 1.2, "l"), ("Disconnects", 1.6, "c"), ("Pauses asked for by the DUT", 2.4, "c"),
                                       ("Audio dropped by the radio", 2.4, "c"), ("Stream active", 1.6, "c")],
          "rows": stab_rows or [["", "no runs", "", "", ""]], "size": 8.0}]}
     sections = viz + [stability,
@@ -349,7 +350,9 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
     sections.append({"title": "Source files", "blocks": [{"type": "kv", "rows": src_rows}]})
 
     fw = S.get("dut_firmware")
-    plain = plain_a2dp(verdict, agg, runs, n_done, n_req, codecs)
+    plain = plain_a2dp(verdict, agg, runs, n_done, n_req, codecs,
+                       [V.connect_split(k, phases_by_run.get(i)) for i, k in zip(run_ids, runs)],
+                       [(m.get("index"), str(m.get("error"))) for m in rows_meta if m.get("error")])
     return {
         "plain": plain,
         "kind": "a2dp_series", "title": "Music playback test report (A2DP)",
@@ -367,34 +370,66 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
 
 
 # ------------------------------------------------------------------ before / after
-def plain_a2dp(verdict, agg, runs, n_done, n_req, codecs):
-    """The first page for a manager: does music play well on this earbud, in everyday words."""
+PLAIN_ERRORS = (("page-timeout", "the DUT never answered BluForge's call (it did not respond within Bluetooth's waiting time)"),
+                ("connection-refused", "the DUT refused the connection"),
+                ("no A2DP profile for codec", "the DUT does not offer the sound format that was asked for"),
+                ("Host is down", "the DUT did not answer (switched off, out of range or connected to another device?)"))
+
+
+def _explain(reason):
+    """A failure reason as stored, with the meaning of a Bluetooth error code added in plain words."""
+    for key, txt in PLAIN_ERRORS:
+        if key.lower() in reason.lower():
+            return "%s (%s)" % (reason, txt)
+    return reason
+
+
+def plain_error(err):
+    for key, txt in PLAIN_ERRORS:
+        if key.lower() in err.lower():
+            return txt
+    return "it stopped with: " + err
+
+
+def plain_a2dp(verdict, agg, runs, n_done, n_req, codecs, splits=(), errors=()):
+    """The first page for a manager: does music play well on this DUT, in everyday words."""
     med = lambda key: (agg.get(key) or {}).get("median") if (agg.get(key) or {}).get("n") else None  # noqa: E731
     checks = [("pass" if n_done == n_req and n_done else "fail",
                "It connected and played music in %d of %d tries." % (n_done, n_req))]
+    for idx, err in errors:
+        checks.append(("fail", "Try %s did not play: %s." % (idx, plain_error(err))))
     ready = med("ready_ms")
     if ready is not None:
-        checks.append(("info", "It was ready to play %s after the phone started connecting." % (
-            ("%.1f s" % (ready / 1000.0)) if ready >= 1000 else "%d ms" % ready)))
+        txt = "It was ready to play %s after BluForge started connecting (middle of the runs)." % (
+            ("%.1f s" % (ready / 1000.0)) if ready >= 1000 else "%d ms" % ready)
+        sp_ok = [sp for sp in splits if sp]
+        if sp_ok:
+            ans = sorted(sp[0] for sp in sp_ok)
+            tot = sorted(sum(sp) for sp in sp_ok)
+            a_, t_ = ans[len(ans) // 2], tot[len(tot) // 2]
+            txt += (" %s the DUT answering BluForge's call: %.1f s of %.1f s%s. How often the DUT listens for a call is set "
+                    "by the DUT, not by BluForge." % ("Most of it is" if a_ > t_ / 2 else "Part of it is", a_ / 1000.0, t_ / 1000.0,
+                                                    "" if len(sp_ok) > 1 else " in the one run where it was measured"))
+        checks.append(("info", txt))
     tot = [sum((k["kpis"].get(x) or 0) for k in runs) for x in ("disconnects", "device_suspends", "radio_drops")]
     checks.append(("pass" if not any(tot) else "warn",
                    "No drop-outs: the music never stopped or disconnected." if not any(tot) else
-                   "Interruptions seen: %d disconnection(s), %d pause(s) asked for by the earbud, %d lost sound packet(s)." % tuple(tot)))
+                   "Interruptions seen: %d disconnection(s), %d pause(s) asked for by the DUT, %d lost sound packet(s)." % tuple(tot)))
     p50, p99 = med("delivery_p50_ms"), med("delivery_p99_ms")
     if p50 is not None and p99 is not None:
-        checks.append(("info", "Sound reached the earbud in about %d ms; even the slowest pieces took %d ms." % (round(p50), round(p99))))
+        checks.append(("info", "Sound reached the DUT in about %d ms; even the slowest pieces took %d ms." % (round(p50), round(p99))))
     if codecs:
         checks.append(("info", "Sound format used: %s." % ", ".join("SBC (the standard Bluetooth format)" if c == "SBC" else
                                                                     "AAC (higher quality)" if c == "AAC" else c for c in codecs)))
     lv = verdict["level"]
     if lv == "invalid":
-        head, adv = "This test result cannot be trusted, so it says nothing about the earbud.", "Run the test again. " + verdict["detail"]
+        head, adv = "This test result cannot be trusted, so it says nothing about the DUT.", "Run the test again. " + verdict["detail"]
     elif lv == "fail":
-        head, adv = "Music playback has a problem on this earbud.", "Look at the items above, then send this report to the earbud maker."
+        head, adv = "Music playback has a problem on this DUT.", "Look at the items above, then send this report to the DUT maker."
     elif lv == "pass":
-        head, adv = "Music plays well on this earbud.", "Nothing to fix."
+        head, adv = "Music plays well on this DUT.", "Nothing to fix."
     else:
-        head, adv = "Music plays on this earbud, but the test did not finish every run.", "Run the test again."
+        head, adv = "Music plays on this DUT, but the test did not finish every run.", "Run the test again."
     return {"headline": head, "checks": checks, "advice": adv}
 
 
