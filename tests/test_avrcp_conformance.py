@@ -352,7 +352,7 @@ class Run(unittest.TestCase):
                 page = f.read()
             self.assertIn("AVRCP profile validation report", page)
             self.assertIn("TG/PTT/BV-02-C", page)
-            for s in ("Candela", "In plain words", "Response time against TRCP (100 ms)", "How to read the results",
+            for s in ("Candela", "In plain words", "(limit 100 ms)", "How to read this report",
                       "not a Bluetooth SIG qualification", "section 6.2"):
                 self.assertIn(s, page)
             self.assertIn("Century Gothic", page)
@@ -376,9 +376,9 @@ class CustomerReport(unittest.TestCase):
         m = rac.build(rep)
         self.assertEqual(m["verdict"]["level"], "fail")
         self.assertIn("TRCP", m["verdict"]["detail"])
-        self.assertEqual(m["cards"][2]["level"], "fail")
-        rows = [r for r in m["sections"][1]["blocks"][1]["rows"] if isinstance(r, list) and r[1].get("status") == "fail"]
-        self.assertTrue(rows and all(r[3]["text"] == "AVRCP v1.6.3 section 6.2 (Timers)" and "TG/PTT/BV-02-C" in r[4]["text"] for r in rows), rows)
+        self.assertNotIn("cards", m)
+        rows = [r for r in m["sections"][0]["blocks"][0]["rows"] if isinstance(r, list) and r[1].get("status") == "fail"]
+        self.assertTrue(rows and all(r[3]["text"] == "AVRCP v1.6.3 section 6.2" and "TG/PTT/BV-02-C" in r[4]["text"] for r in rows), rows)
 
     def test_spec_split(self):
         import report_avrcp_conf as rac

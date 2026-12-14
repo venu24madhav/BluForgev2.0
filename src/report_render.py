@@ -201,13 +201,9 @@ def render_pdf(model, now=None):
         d.heading("Key findings", keep=60)
         d.bullets([(" ".join(f) if isinstance(f, (tuple, list)) else str(f)) for f in model["findings"]], size=8.6)
     for sec in model["sections"]:
-        first = sec["blocks"][0] if sec["blocks"] else {}
-        d.heading(sec["title"], keep=170 if first.get("type") == "bars" and first["spec"].get("pdf_bars") else 60)
+        d.heading(sec["title"], keep=60)
         for b in sec["blocks"]:
             t = b["type"]
-            if t == "bars" and b["spec"].get("pdf_bars"):
-                d.bars(b["spec"])
-                continue
             if t == "bars":
                 s = b["spec"]
                 dec = s.get("decimals", 1)
