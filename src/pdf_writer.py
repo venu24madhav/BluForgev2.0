@@ -12,6 +12,7 @@ bottom-left; this module converts).
 import datetime
 import hashlib
 import math
+import os
 import zlib
 
 PAGE_W, PAGE_H = 595.28, 841.89          # A4, in points (1 pt = 1/72 inch)
@@ -43,6 +44,56 @@ _WIDTHS = {False: _table(_HELV, _HELV_X), True: _table(_BOLD, _BOLD_X)}
 _MONO = 600
 _DEFAULT = {False: 556, True: 611}
 
+# ------------------------------------------------------------------ optional face: Century Gothic
+# Advance widths (1/1000 em) of Century Gothic and Century Gothic Bold for WinAnsi codes 32..255, read from the font's hmtx
+# table. Only these metrics are kept here (the font itself is licensed and is never part of BluForge): with them the layout is
+# right whether the reader's computer has the font or the viewer substitutes another sans-serif. When the font files are on the
+# machine that writes the PDF (see FONT_DIRS), they are embedded and the PDF shows Century Gothic everywhere.
+_GOTHIC = [
+    277, 295, 309, 720, 554, 775, 757, 198, 369, 369, 425, 606, 277, 332, 277, 437, 554, 554, 554, 554, 554, 554, 554, 554,
+    554, 554, 277, 277, 606, 606, 606, 591, 867, 740, 574, 813, 744, 536, 485, 872, 683, 226, 482, 591, 462, 919, 740, 869,
+    592, 871, 607, 498, 426, 655, 702, 960, 609, 592, 480, 351, 605, 351, 672, 500, 378, 683, 682, 647, 685, 650, 314, 673,
+    610, 200, 203, 502, 200, 938, 610, 655, 682, 682, 301, 388, 339, 608, 554, 831, 480, 536, 425, 351, 672, 351, 606, 0,
+    554, 0, 354, 554, 502, 1000, 553, 553, 502, 1174, 498, 251, 1194, 0, 480, 0, 0, 351, 351, 502, 484, 606, 500, 1000,
+    439, 1000, 388, 251, 1137, 0, 425, 592, 280, 295, 554, 554, 554, 554, 672, 615, 369, 747, 369, 425, 606, 332, 747, 500,
+    400, 549, 332, 344, 375, 576, 564, 333, 324, 332, 369, 425, 831, 831, 831, 591, 740, 740, 740, 740, 740, 740, 992, 813,
+    536, 536, 536, 536, 226, 226, 226, 226, 790, 740, 869, 869, 869, 869, 869, 606, 868, 655, 655, 655, 655, 592, 592, 554,
+    683, 683, 683, 683, 683, 683, 1157, 647, 650, 650, 650, 650, 200, 200, 200, 200, 655, 610, 655, 655, 655, 655, 655,
+    549, 653, 608, 608, 608, 608, 536, 682, 536]
+_GOTHIC_BOLD = [
+    280, 280, 360, 600, 560, 860, 680, 220, 380, 380, 440, 600, 280, 420, 280, 460, 560, 560, 560, 560, 560, 560, 560, 560,
+    560, 560, 280, 280, 600, 600, 600, 560, 740, 740, 580, 780, 700, 520, 480, 840, 680, 280, 480, 620, 440, 900, 740, 840,
+    560, 840, 580, 520, 420, 640, 700, 900, 680, 620, 500, 320, 640, 320, 600, 500, 420, 660, 660, 640, 660, 640, 280, 660,
+    600, 240, 260, 580, 240, 940, 600, 640, 660, 660, 320, 440, 300, 600, 560, 800, 560, 580, 460, 340, 600, 340, 600, 0,
+    560, 0, 280, 560, 480, 1000, 560, 560, 540, 1280, 520, 240, 1060, 0, 500, 0, 0, 280, 280, 480, 480, 600, 500, 1000,
+    480, 1000, 440, 240, 1080, 0, 460, 620, 280, 280, 560, 560, 600, 560, 600, 560, 500, 740, 360, 460, 600, 420, 740, 500,
+    400, 549, 336, 336, 420, 576, 600, 333, 340, 336, 360, 460, 840, 840, 840, 560, 740, 740, 740, 740, 740, 740, 900, 780,
+    520, 520, 520, 520, 280, 280, 280, 280, 742, 740, 840, 840, 840, 840, 840, 600, 840, 640, 640, 640, 640, 620, 560, 600,
+    660, 660, 660, 660, 660, 660, 1080, 640, 640, 640, 640, 640, 240, 240, 240, 240, 640, 600, 640, 640, 640, 640, 640,
+    549, 660, 600, 600, 600, 600, 580, 660, 580]
+FACES = {
+    "helvetica": None,
+    "century-gothic": {"names": ("CenturyGothic", "CenturyGothic-Bold"), "files": ("gothic.ttf", "gothicb.ttf"),
+                       "widths": {False: {32 + i: w for i, w in enumerate(_GOTHIC) if w},
+                                  True: {32 + i: w for i, w in enumerate(_GOTHIC_BOLD) if w}},
+                       "default": {False: 554, True: 560}, "ascent": 750, "descent": -208, "bbox": (-169, -307, 1260, 1122)},
+}
+FONT_DIRS = [d for d in (os.environ.get("BLUFORGE_FONT_DIR"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fonts"),
+                         "/usr/share/fonts", "/usr/local/share/fonts", os.path.expanduser("~/.fonts"), "C:/Windows/Fonts") if d]
+
+
+def find_font_file(name):
+    """Path of a font file (case-insensitive name) in FONT_DIRS and their subfolders, or None."""
+    for d in FONT_DIRS:
+        if not os.path.isdir(d):
+            continue
+        for root, _dirs, files in os.walk(d):
+            for f in files:
+                if f.lower() == name:
+                    return os.path.join(root, f)
+    return None
+
+
 # Characters WinAnsi lacks, and plain stand-ins for them.
 _STAND_IN = {"≥": ">=", "≤": "<=", "→": "->", "←": "<-", "≈": "~", "−": "-", "‑": "-",
              " ": " ", " ": " ", " ": " ", " ": " ", " ": " ", "Δ": "delta ", "≠": "!=",
@@ -68,16 +119,17 @@ def encode_text(s):
     return bytes(out)
 
 
-def text_width(s, size=10.0, bold=False, mono=False):
-    """Width in points of `s` set in the chosen font at `size`."""
+def text_width(s, size=10.0, bold=False, mono=False, face=None):
+    """Width in points of `s` set in the chosen font at `size` (face: a key of FACES; None = Helvetica)."""
     b = encode_text(s)
     if mono:
         return len(b) * _MONO * size / 1000.0
-    t, d = _WIDTHS[bold], _DEFAULT[bold]
+    f = FACES.get(face) if face else None
+    t, d = (f["widths"][bold], f["default"][bold]) if f else (_WIDTHS[bold], _DEFAULT[bold])
     return sum(t.get(c, d) for c in b) * size / 1000.0
 
 
-def wrap_text(s, width, size=10.0, bold=False, mono=False):
+def wrap_text(s, width, size=10.0, bold=False, mono=False, face=None):
     """Greedy word wrap of `s` into lines no wider than `width` points. Explicit newlines are kept; a single word wider than the
     line (a hash, a path) is broken between characters."""
     lines = []
@@ -85,15 +137,15 @@ def wrap_text(s, width, size=10.0, bold=False, mono=False):
         cur = ""
         for word in para.split(" "):
             cand = word if not cur else cur + " " + word
-            if text_width(cand, size, bold, mono) <= width:
+            if text_width(cand, size, bold, mono, face) <= width:
                 cur = cand
                 continue
             if cur:
                 lines.append(cur)
                 cur = ""
-            while text_width(word, size, bold, mono) > width and len(word) > 1:
+            while text_width(word, size, bold, mono, face) > width and len(word) > 1:
                 n = len(word)
-                while n > 1 and text_width(word[:n], size, bold, mono) > width:
+                while n > 1 and text_width(word[:n], size, bold, mono, face) > width:
                     n -= 1
                 lines.append(word[:n])
                 word = word[n:]
@@ -162,11 +214,16 @@ class Pdf:
 
     LEFT, RIGHT, TOP, BOTTOM = 42.0, 42.0, 46.0, 52.0
 
-    def __init__(self, title, subject="", footer=""):
+    def __init__(self, title, subject="", footer="", face=None):
+        """face: a key of FACES (None or "helvetica" = the standard Helvetica)."""
         self.title, self.subject, self.footer_text = title, subject, footer
+        self.face = face if FACES.get(face) else None
         self.pages = []
         self.y = self.TOP
         self.add_page()
+
+    def _tw(self, s, size=10.0, bold=False, mono=False):
+        return text_width(s, size, bold, mono, self.face)
 
     # ------------------------------------------------------------------ geometry
     @property
@@ -238,7 +295,7 @@ class Pdf:
             self.y += 2
 
     def paragraph(self, text, size=9.0, color="#32383f", bold=False, leading=1.38, indent=0.0, keep=0.0, mono=False):
-        lines = wrap_text(text, self.width - indent, size, bold, mono)
+        lines = wrap_text(text, self.width - indent, size, bold, mono, self.face)
         lh = size * leading
         self.need(min(len(lines), 3) * lh + keep)
         for ln in lines:
@@ -251,7 +308,7 @@ class Pdf:
     def bullets(self, items, size=9.0, color="#32383f", indent=12.0):
         lh = size * 1.38
         for it in items:
-            lines = wrap_text(it, self.width - indent, size)
+            lines = wrap_text(it, self.width - indent, size, face=self.face)
             self.need(min(len(lines), 3) * lh)
             first = True
             for ln in lines:
@@ -267,8 +324,8 @@ class Pdf:
 
     def banner(self, label, detail="", color="#1a7f37", sub=""):
         """A coloured result bar: big label, one detail line (wrapped) and an optional small line."""
-        lines = wrap_text(detail, self.width - 24, 9.5) if detail else []
-        sub_lines = wrap_text(sub, self.width - 24, 8) if sub else []
+        lines = wrap_text(detail, self.width - 24, 9.5, face=self.face) if detail else []
+        sub_lines = wrap_text(sub, self.width - 24, 8, face=self.face) if sub else []
         h = 16 + 22 + len(lines) * 13 + len(sub_lines) * 11 + 8
         self.need(h + 6)
         top = self.y
@@ -285,7 +342,7 @@ class Pdf:
 
     def chip(self, x, y_top, label, status, size=7.0):
         """A small coloured status chip; returns its width. `y_top` is the top of the chip."""
-        w = text_width(label, size, True) + 8
+        w = self._tw(label, size, True) + 8
         self.rect(x, y_top, w, size + 5, fill=STATUS_COLORS.get(status, "#57606a"))
         self.text(x + 4, y_top + size + 1.6, label, size=size, bold=True, color="#ffffff")
         return w
@@ -304,7 +361,7 @@ class Pdf:
             self.rect(self.LEFT, top, self.width, hh, fill="#0b2545")
             x = self.LEFT
             for (title, _w, al), w in zip(columns, widths):
-                tw = text_width(title, size, True)
+                tw = self._tw(title, size, True)
                 tx = x + pad_x if al == "l" else (x + w - pad_x - tw if al == "r" else x + (w - tw) / 2)
                 self.text(tx, top + pad_y + size, title, size=size, bold=True, color="#ffffff")
                 x += w
@@ -329,7 +386,7 @@ class Pdf:
                     ch = size + 5
                 else:
                     bold = bool(cell.get("bold")) or (first_bold and ci == 0)
-                    lines = wrap_text(txt, w - 2 * pad_x, size, bold, bool(cell.get("mono")))
+                    lines = wrap_text(txt, w - 2 * pad_x, size, bold, bool(cell.get("mono")), self.face)
                     ch = len(lines) * lh
                 wrapped.append(lines)
                 height = max(height, ch)
@@ -347,16 +404,16 @@ class Pdf:
                 if cell.get("status"):
                     label = lines[0]
                     csize = 7.0
-                    while csize > 5.0 and text_width(label, csize, True) + 8 > w - 2 * pad_x:
+                    while csize > 5.0 and self._tw(label, csize, True) + 8 > w - 2 * pad_x:
                         csize -= 0.5
-                    cw = text_width(label, csize, True) + 8
+                    cw = self._tw(label, csize, True) + 8
                     cx = x + pad_x if al == "l" else (x + w - pad_x - cw if al == "r" else x + (w - cw) / 2)
                     self.chip(cx, top + pad_y, label, cell["status"], csize)
                 else:
                     bold = bool(cell.get("bold")) or (first_bold and ci == 0)
                     mono = bool(cell.get("mono"))
                     for li, ln in enumerate(lines):
-                        tw = text_width(ln, size, bold, mono)
+                        tw = self._tw(ln, size, bold, mono)
                         tx = x + pad_x if al == "l" else (x + w - pad_x - tw if al == "r" else x + (w - tw) / 2)
                         self.text(tx, top + pad_y + size + li * lh - 0.5, ln, size=size, bold=bold, mono=mono,
                                   color=cell.get("color") or "#1f2328")
@@ -381,7 +438,7 @@ class Pdf:
         # legend (right aligned on the title line)
         lx = PAGE_W - self.RIGHT
         for s in reversed(series):
-            w = text_width(s["name"], 7.5) + 16
+            w = self._tw(s["name"], 7.5) + 16
             lx -= w
             self.rect(lx, top + 3.5, 8, 4, fill=s["color"])
             self.text(lx + 11, top + 9, s["name"], size=7.5, color="#32383f")
@@ -403,13 +460,13 @@ class Pdf:
         for t in yticks:
             self.line(x0, py(t), x0 + pw, py(t), width=0.35, color="#e1e4e8")
             lab = fmt_tick(t)
-            self.text(x0 - 4 - text_width(lab, 7), py(t) + 2.4, lab, size=7, color="#57606a")
+            self.text(x0 - 4 - self._tw(lab, 7), py(t) + 2.4, lab, size=7, color="#57606a")
         xticks, _a, _b = nice_ticks(x_lo, x_hi, 6)
         for t in xticks:
             if x_lo - 1e-9 <= t <= x_hi + 1e-9:
                 self.line(px(t), pb, px(t), pb + 3, width=0.5, color="#8c959f")
                 lab = fmt_tick(t)
-                self.text(px(t) - text_width(lab, 7) / 2, pb + 11, lab, size=7, color="#57606a")
+                self.text(px(t) - self._tw(lab, 7) / 2, pb + 11, lab, size=7, color="#57606a")
         self.line(x0, pt, x0, pb, width=0.7, color="#8c959f")
         self.line(x0, pb, x0 + pw, pb, width=0.7, color="#8c959f")
         for s in series:
@@ -418,7 +475,7 @@ class Pdf:
             if len(pts) <= 40:
                 for x, y in pts:
                     self.rect(x - 1.6, y - 1.6, 3.2, 3.2, fill=s["color"])
-        self.text(x0 + pw / 2 - text_width(spec.get("x_label", ""), 7.5) / 2, pb + 21, spec.get("x_label", ""), size=7.5, color="#57606a")
+        self.text(x0 + pw / 2 - self._tw(spec.get("x_label", ""), 7.5) / 2, pb + 21, spec.get("x_label", ""), size=7.5, color="#57606a")
         if spec.get("y_label"):
             self.text(self.LEFT, top + 21, spec["y_label"], size=7.5, color="#57606a")
         self.y = top + h
@@ -449,7 +506,7 @@ class Pdf:
         top = self.y
         lx = PAGE_W - self.RIGHT
         for n, c in reversed(names):
-            lx -= text_width(n, 7.5) + 16
+            lx -= self._tw(n, 7.5) + 16
             self.rect(lx, top + 9.5, 8, 6, fill=c)
             self.text(lx + 11, top + 15.5, n, size=7.5, color="#32383f")
         left, right = self.LEFT + 95.0, PAGE_W - self.RIGHT - 60.0
@@ -464,11 +521,11 @@ class Pdf:
             if t <= hi + 1e-9:
                 self.line(px(t), y0 - 4, px(t), y_end, width=0.35, color="#cbd5e1" if t == 0 else "#e2e8f0")
                 lab = fmt_tick(t)
-                self.text(px(t) - text_width(lab, 7) / 2, y_end + 9, lab, size=7, color="#57606a")
+                self.text(px(t) - self._tw(lab, 7) / 2, y_end + 9, lab, size=7, color="#57606a")
         y = y0
         for g in groups:
             lab = str(g["label"])
-            self.text(left - 6 - text_width(lab, 8, bold=True), y + len(g["bars"]) * row_h / 2 + 2.5, lab, size=8, bold=True, color="#10223f")
+            self.text(left - 6 - self._tw(lab, 8, bold=True), y + len(g["bars"]) * row_h / 2 + 2.5, lab, size=8, bold=True, color="#10223f")
             for b in g["bars"]:
                 v = b.get("value")
                 if v is None:
@@ -481,7 +538,7 @@ class Pdf:
             y += gap
         if lim:
             self.line(px(lim["value"]), y0 - 4, px(lim["value"]), y_end, width=1.0, color="#d45f7b", dash=[3, 3])
-            self.text(px(lim["value"]) - text_width(lim["label"], 7, bold=True) / 2, y_end + 18, lim["label"], size=7, bold=True, color="#b53050")
+            self.text(px(lim["value"]) - self._tw(lim["label"], 7, bold=True) / 2, y_end + 18, lim["label"], size=7, bold=True, color="#b53050")
         self.y = top + h + 6
 
     # ------------------------------------------------------------------ output
@@ -493,8 +550,37 @@ class Pdf:
             self.line(self.LEFT, PAGE_H - self.BOTTOM + 14, PAGE_W - self.RIGHT, PAGE_H - self.BOTTOM + 14, width=0.4, color="#d0d7de")
             self.text(self.LEFT, PAGE_H - self.BOTTOM + 26, self.footer_text, size=7.5, color="#57606a")
             lab = "Page %d of %d" % (i + 1, n)
-            self.text(PAGE_W - self.RIGHT - text_width(lab, 7.5), PAGE_H - self.BOTTOM + 26, lab, size=7.5, color="#57606a")
+            self.text(PAGE_W - self.RIGHT - self._tw(lab, 7.5), PAGE_H - self.BOTTOM + 26, lab, size=7.5, color="#57606a")
         self.pages = saved
+
+    def _face_objects(self, objs):
+        """Font dictionaries of the document's face for F1 / F2, with their descriptors (and the font program, embedded, when
+        its file is on this machine) added to `objs` from object 1000 on. Returns (F1 bytes, F2 bytes)."""
+        f = FACES[self.face]
+        out, num = [], 1000
+        for bold in (False, True):
+            name = f["names"][bold]
+            path = find_font_file(f["files"][bold])
+            ff = ""
+            if path:
+                try:
+                    with open(path, "rb") as fh:
+                        prog = fh.read()
+                    data = zlib.compress(prog, 6)
+                    objs[num + 1] = b"<< /Length %d /Length1 %d /Filter /FlateDecode >>\nstream\n" % (len(data), len(prog)) + data + b"\nendstream"
+                    ff = " /FontFile2 %d 0 R" % (num + 1)
+                except OSError:
+                    ff = ""
+            bb = f["bbox"]
+            objs[num] = ("<< /Type /FontDescriptor /FontName /%s /Flags 32 /FontBBox [%d %d %d %d] /ItalicAngle 0 /Ascent %d "
+                         "/Descent %d /CapHeight %d /StemV %d%s >>" % (name, bb[0], bb[1], bb[2], bb[3], f["ascent"], f["descent"],
+                                                                      f["ascent"], 120 if bold else 80, ff)).encode()
+            w = f["widths"][bold]
+            widths = " ".join(str(w.get(c, 0)) for c in range(32, 256))
+            out.append(("<< /Type /Font /Subtype /TrueType /BaseFont /%s /FirstChar 32 /LastChar 255 /Widths [%s] /FontDescriptor %d 0 R "
+                        "/Encoding /WinAnsiEncoding >>" % (name, widths, num)).encode())
+            num += 2
+        return out[0], out[1]
 
     def save(self, now=None):
         """The finished document as bytes."""
@@ -509,6 +595,9 @@ class Pdf:
         objs[2] = ("<< /Type /Pages /Kids [%s] /Count %d >>" % (kids, n)).encode()
         for i, (name, base) in enumerate(fonts.items()):
             objs[3 + i] = ("<< /Type /Font /Subtype /Type1 /BaseFont /%s /Encoding /WinAnsiEncoding >>" % base).encode()
+        extra = self._face_objects(objs) if self.face else None
+        if extra:
+            objs[3], objs[4] = extra
         info = "<< /Title %s /Subject %s /Author (BluForge) /Producer (BluForge pdf_writer) /Creator (BluForge) /CreationDate (%s) >>" % (
             _utf16_hex(self.title), _utf16_hex(self.subject), stamp)
         objs[6] = info.encode()
@@ -528,7 +617,7 @@ class Pdf:
         size = max(objs) + 1
         out += b"xref\n0 %d\n0000000000 65535 f \n" % size
         for num in range(1, size):
-            out += b"%010d 00000 n \n" % offsets[num]
+            out += (b"%010d 00000 n \n" % offsets[num]) if num in offsets else b"0000000000 65535 f \n"   # unused numbers are free
         doc_id = hashlib.md5(bytes(out)).hexdigest()
         out += ("trailer\n<< /Size %d /Root 1 0 R /Info 6 0 R /ID [<%s> <%s>] >>\nstartxref\n%d\n%%%%EOF\n" % (
             size, doc_id, doc_id, xref)).encode()

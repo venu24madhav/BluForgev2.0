@@ -317,4 +317,5 @@ def build(report):
             "filename": "BluForge_AVRCP_validation_%s_%s" % (_safe_name(name or addr), stamp),
             "footer": "BluForge %s | AVRCP profile validation (pre-check, not a Bluetooth SIG qualification) | %s" % (tool.get("version", "?"), who),
             "facts": facts, "cards": cards, "findings": findings, "sections": sections,
-            "plain": _plain(procs, verdict, name or "The device")}
+            "plain": _plain(procs, verdict, name or "The device"),
+            "font": "century-gothic", "pdf_face": "century-gothic"}

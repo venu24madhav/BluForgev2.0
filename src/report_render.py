@@ -172,7 +172,8 @@ def render_html(model):
 
 # ------------------------------------------------------------------ PDF
 def render_pdf(model, now=None):
-    d = pdf_writer.Pdf("%s - %s" % (model["title"], model["subtitle"]), subject=model["title"], footer=model["footer"])
+    d = pdf_writer.Pdf("%s - %s" % (model["title"], model["subtitle"]), subject=model["title"], footer=model["footer"],
+                       face=model.get("pdf_face"))
     d.y += 4
     d.text(d.LEFT, d.y + 8, "BLUFORGE", size=8.5, bold=True, color="#57606a")
     d.y += 14
