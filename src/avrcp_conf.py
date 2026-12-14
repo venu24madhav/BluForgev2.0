@@ -605,11 +605,10 @@ def p_register_notification(ctx):
         if name in seen:
             continue
         seen.add(name)
-        tags = [("tester", "RegisterNotification"), ("tester", "RegisterNotification:" + name)]
+        tag = ("tester", "RegisterNotification:" + name)      # also counts for ("tester", "RegisterNotification")
 
         def c(label, ok, detail):
-            for t in tags:
-                chk(checks, "%s: %s" % (name, label), ok, detail, t)
+            chk(checks, "%s: %s" % (name, label), ok, detail, tag)
         if not x["rsps"]:
             c("DUT answers", False, "no response")
             continue
@@ -622,7 +621,7 @@ def p_register_notification(ctx):
               "%s although the DUT listed the event" % r0["ctype"] if listed else "%s (allowed, %s)" % (r0["ctype"], S_NOTIFY))
             continue
         c("first response is INTERIM (%s)" % S_NOTIFY, r0["ctype"] == "INTERIM", r0["ctype"])
-        c("event ID echoed", r0.get("event") == ev, "asked 0x%02x, answered %s" % (ev or 0, r0.get("event")))
+        c("event ID echoed", r0.get("event") == ev, "asked 0x%02x, answered %s" % (ev or 0, "none" if r0.get("event") is None else "0x%02x" % r0["event"]))
         if ev == tr.EVENT_VOLUME_CHANGED and r0["ctype"] == "INTERIM":
             okv = r0.get("param_len") == 2 and r0.get("params_complete") and not r0.get("volume_top_bit")
             c("volume in the INTERIM: 7 bits, top bit clear (%s)" % S_VOL, bool(okv),
@@ -923,9 +922,8 @@ def p_dut_commands(ctx):
         m = next(x for x in regs if x.get("event") == ev)
         name = tr.AVRCP_EVENTS.get(ev, "0x%02x" % ev)
         ok = ev in tr.AVRCP_EVENTS and m["ctype"] == "NOTIFY" and m["param_len"] == 5
-        for t in (("dut", "RegisterNotification"), ("dut", "RegisterNotification:" + name)):
-            chk(checks, "RegisterNotification(%s): NOTIFY, one defined event, 5 parameter bytes (%s)" % (name, S_NOTIFY),
-                ok, "%s, %s byte(s)" % (m["ctype"], m["param_len"]), t)
+        chk(checks, "RegisterNotification(%s): NOTIFY, one defined event, 5 parameter bytes (%s)" % (name, S_NOTIFY),
+            ok, "%s, %s byte(s)" % (m["ctype"], m["param_len"]), ("dut", "RegisterNotification:" + name))
     for m in [m for m in sig if m["pdu"] == 0x50][:1]:
         chk(checks, "SetAbsoluteVolume: CONTROL, 1 parameter, top bit clear (%s)" % S_VOL,
             m["ctype"] == "CONTROL" and m["param_len"] == 1 and not m.get("volume_top_bit"),
@@ -1011,6 +1009,16 @@ def _tag_category(tag):
     return None
 
 
+def _tag_matches(signal, tag):
+    """A check tagged ("tester", "RegisterNotification:VOLUME_CHANGED") also counts as ("tester", "RegisterNotification")."""
+    if signal is None or tag is None:
+        return False
+    if tuple(signal) == tuple(tag):
+        return True
+    return (isinstance(tag, tuple) and len(signal) == 2 and signal[0] == tag[0] and isinstance(signal[1], str)
+            and signal[1].startswith(tag[1] + ":") and not tag[1].startswith("PTT"))
+
+
 def testcase_verdicts(results, profile):
     out = []
     for e in sorted(CATALOG.values(), key=lambda x: x["id"]):
@@ -1029,7 +1037,7 @@ def testcase_verdicts(results, profile):
             row.update(verdict=r["verdict"] if r else NOT_RUN, basis="%s: %s" % (p, (r or {}).get("reason", "not run")))
             out.append(row)
             continue
-        cs = [c for c in r["checks"] if c.get("signal") == e["tag"]]
+        cs = [c for c in r["checks"] if _tag_matches(c.get("signal"), e["tag"])]
         cat = _tag_category(e["tag"])
         role = e["role"].lower()
         cats = profile.get("%s_categories" % role) if profile.get("%s_record" % role) else None
