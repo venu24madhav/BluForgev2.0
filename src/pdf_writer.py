@@ -480,67 +480,6 @@ class Pdf:
             self.text(self.LEFT, top + 21, spec["y_label"], size=7.5, color="#57606a")
         self.y = top + h
 
-    def bars(self, spec):
-        """Grouped horizontal bars (the PDF twin of report_theme._bars): spec = {title, desc, unit, decimals,
-        groups: [{label, bars: [{name, color, value|None}]}], limit: {value, label}|None}."""
-        groups = spec.get("groups") or []
-        dec, unit = spec.get("decimals", 1), spec.get("unit", "")
-        vals = [b["value"] for g in groups for b in g["bars"] if b.get("value") is not None]
-        lim = spec.get("limit")
-        top_v = max(vals + ([lim["value"]] if lim else []) + [1e-9])
-        ticks, _lo, hi = nice_ticks(0.0, top_v * 1.08, 4)
-        hi = max(hi, top_v)
-        row_h, gap = 10.0, 7.0
-        names = []
-        for g in groups:
-            for b in g["bars"]:
-                if b["name"] not in [n[0] for n in names]:
-                    names.append((b["name"], b["color"]))
-        h = 30 + sum(len(g["bars"]) * row_h + gap for g in groups) + 22
-        self.need(h + (30 if spec.get("desc") else 0))
-        self.text(self.LEFT, self.y + 10, spec.get("title", ""), size=9.5, bold=True, color="#0b2545")
-        if spec.get("desc"):
-            self.y += 16
-            self.paragraph(spec["desc"], size=8.0, color="#57606a")
-            self.y -= 12
-        top = self.y
-        lx = PAGE_W - self.RIGHT
-        for n, c in reversed(names):
-            lx -= self._tw(n, 7.5) + 16
-            self.rect(lx, top + 9.5, 8, 6, fill=c)
-            self.text(lx + 11, top + 15.5, n, size=7.5, color="#32383f")
-        left, right = self.LEFT + 95.0, PAGE_W - self.RIGHT - 60.0
-        bw = right - left
-
-        def px(v):
-            return left + bw * v / hi
-
-        y0 = top + 26
-        y_end = top + h - 18
-        for t in ticks:
-            if t <= hi + 1e-9:
-                self.line(px(t), y0 - 4, px(t), y_end, width=0.35, color="#cbd5e1" if t == 0 else "#e2e8f0")
-                lab = fmt_tick(t)
-                self.text(px(t) - self._tw(lab, 7) / 2, y_end + 9, lab, size=7, color="#57606a")
-        y = y0
-        for g in groups:
-            lab = str(g["label"])
-            self.text(left - 6 - self._tw(lab, 8, bold=True), y + len(g["bars"]) * row_h / 2 + 2.5, lab, size=8, bold=True, color="#10223f")
-            for b in g["bars"]:
-                v = b.get("value")
-                if v is None:
-                    self.text(left + 4, y + 7, "not measured", size=7, color="#57606a")
-                else:
-                    self.rect(left, y + 1, max(1.0, px(v) - left), 7.5, fill=b["color"])
-                    txt = ("%.*f" % (dec, v)) + (" " + unit if unit else "")
-                    self.text(px(v) + 4, y + 7.5, txt, size=7, color="#10223f")
-                y += row_h
-            y += gap
-        if lim:
-            self.line(px(lim["value"]), y0 - 4, px(lim["value"]), y_end, width=1.0, color="#d45f7b", dash=[3, 3])
-            self.text(px(lim["value"]) - self._tw(lim["label"], 7, bold=True) / 2, y_end + 18, lim["label"], size=7, bold=True, color="#b53050")
-        self.y = top + h + 6
-
     # ------------------------------------------------------------------ output
     def _footers(self):
         n = len(self.pages)
