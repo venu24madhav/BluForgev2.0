@@ -215,10 +215,22 @@ def plain_html(pl):
 
 
 # ------------------------------------------------------------------ page
+FONTS = {"century-gothic": '"Century Gothic","CenturyGothic","URW Gothic","URW Gothic L","AppleGothic",sans-serif'}
+
+
+def _font_css(font):
+    """A report may ask for one face everywhere (headings, text, charts): model["font"] = a key of FONTS."""
+    stack = FONTS.get(font)
+    if not stack:
+        return ""
+    return "body,h1,h2,.metric,.kicker,table,svg,svg text{font-family:%s!important}" % stack
+
+
 def render_html(model):
     v = model["verdict"]
     p = ['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
-         "<title>%s - %s</title><style>%s</style></head><body><main class=\"shell\">" % (_e(model["title"]), _e(model["subtitle"]), CSS),
+         "<title>%s - %s</title><style>%s%s</style></head><body><main class=\"shell\">" % (
+             _e(model["title"]), _e(model["subtitle"]), CSS, _font_css(model.get("font"))),
          '<section class="hero"><div class="hero-top"><div><h1>%s</h1><div class="sub">%s</div></div>%s</div>' % (_e(model["title"]), _e(model["subtitle"]), LOGO),
          '<div class="facts">%s</div>' % "".join("<span>%s: <b>%s</b></span>" % (_e(k), _e(val)) for k, val in model.get("facts", [])),
          '<div class="verdictbar vb-%s"><div class="vl">%s</div><div class="vd">%s</div>%s</div></section>' % (

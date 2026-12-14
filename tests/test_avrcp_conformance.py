@@ -355,8 +355,11 @@ class Run(unittest.TestCase):
             for s in ("Candela", "In plain words", "Response time against TRCP (100 ms)", "How to read the results",
                       "not a Bluetooth SIG qualification", "section 6.2"):
                 self.assertIn(s, page)
+            self.assertIn("Century Gothic", page)
             with open(os.path.join(folder, "report.pdf"), "rb") as f:
-                self.assertTrue(f.read(5) == b"%PDF-")
+                pdf = f.read()
+            self.assertTrue(pdf.startswith(b"%PDF-"))
+            self.assertIn(b"/BaseFont /CenturyGothic", pdf)
             with open(os.path.join(folder, "report.json"), encoding="utf-8") as f:
                 json.load(f)
             self.assertTrue(os.path.isfile(os.path.join(d, "classic", "20261214-120000_avrcpconf_%s.json"
