@@ -351,11 +351,37 @@ class Run(unittest.TestCase):
             with open(os.path.join(folder, "report.html"), encoding="utf-8") as f:
                 page = f.read()
             self.assertIn("AVRCP profile validation report", page)
-            self.assertIn("AVRCP/TG/PTT/BV-02-C", page)
+            self.assertIn("TG/PTT/BV-02-C", page)
+            for s in ("Candela", "In plain words", "Response time against TRCP (100 ms)", "How to read the results",
+                      "not a Bluetooth SIG qualification", "section 6.2"):
+                self.assertIn(s, page)
+            with open(os.path.join(folder, "report.pdf"), "rb") as f:
+                self.assertTrue(f.read(5) == b"%PDF-")
             with open(os.path.join(folder, "report.json"), encoding="utf-8") as f:
                 json.load(f)
             self.assertTrue(os.path.isfile(os.path.join(d, "classic", "20261214-120000_avrcpconf_%s.json"
                                                         % DUT.replace(":", ""))))
+
+
+class CustomerReport(unittest.TestCase):
+    def test_failure_is_named_with_its_spec_section(self):
+        import report_avrcp_conf as rac
+        d = FakeDut()
+        d.pt_delay = 0.150
+        _st, res = run(d)
+        rep = conf_report.build(res, {"addr": DUT, "hci": 1, "started": "2026-12-14T08:00:00+00:00", "stamp": "x"}, "avrcp")
+        m = rac.build(rep)
+        self.assertEqual(m["verdict"]["level"], "fail")
+        self.assertIn("TRCP", m["verdict"]["detail"])
+        self.assertEqual(m["cards"][2]["level"], "fail")
+        rows = [r for r in m["sections"][1]["blocks"][1]["rows"] if isinstance(r, list) and r[1].get("status") == "fail"]
+        self.assertTrue(rows and all(r[3]["text"] == "AVRCP v1.6.3 section 6.2 (Timers)" and "TG/PTT/BV-02-C" in r[4]["text"] for r in rows), rows)
+
+    def test_spec_split(self):
+        import report_avrcp_conf as rac
+        self.assertEqual(rac._spec_of("Response within TMTP (1000 ms, AVRCP v1.6.3 section 6.2 (Timers))", "x"),
+                         ("Response within TMTP (1000 ms)", "AVRCP v1.6.3 section 6.2 (Timers)"))
+        self.assertEqual(rac._spec_of("Capability ID echoed", "fallback"), ("Capability ID echoed", "fallback"))
 
 
 class Catalog(unittest.TestCase):

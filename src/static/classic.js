@@ -460,6 +460,13 @@
       a.href = window.BFConformance.reportUrl(sm.report);
       a.target = "_blank"; a.rel = "noopener";
       wrap.appendChild(a);
+      if (window.BFConformance.hasPdf && window.BFConformance.hasPdf(sm.report)) {
+        const pa = el("a", "c-report-link", "Download (PDF)");
+        pa.href = window.BFConformance.reportUrl(sm.report, "report.pdf");
+        pa.target = "_blank"; pa.rel = "noopener";
+        wrap.appendChild(document.createTextNode(" "));
+        wrap.appendChild(pa);
+      }
       box.appendChild(wrap);
     }
   }

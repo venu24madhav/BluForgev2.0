@@ -210,7 +210,18 @@ def save(report, logs_dir, recorder=None):
             run.setdefault("trace", {}).setdefault("notes", []).append("trace not saved: %s" % e)
     run["folder"] = folder
     durable.atomic_write_bytes(os.path.join(folder, "testcases.csv"), csv_bytes(report))
-    durable.atomic_write_bytes(os.path.join(folder, "report.html"), html_bytes(report))
+    if S["name"] == "avrcp":
+        # customer report in the Candela style (charts, plain words, spec section per check), HTML and PDF
+        import report_avrcp_conf
+        import report_render
+        model = report_avrcp_conf.build(report)
+        durable.atomic_write_bytes(os.path.join(folder, "report.html"), report_render.render_html(model).encode("utf-8"))
+        try:
+            durable.atomic_write_bytes(os.path.join(folder, "report.pdf"), report_render.render_pdf(model))
+        except Exception as e:                     # the HTML report stands on its own; a PDF problem must not lose the run
+            run.setdefault("notes", []).append("PDF report not written: %s" % e)
+    else:
+        durable.atomic_write_bytes(os.path.join(folder, "report.html"), html_bytes(report))
     durable.atomic_write_bytes(os.path.join(folder, "report.json"), json.dumps(report, indent=1, default=str).encode())
     tcc = report["counts"]["testcases"]
     fails = [r["id"] for r in report["testcases"] if r["verdict"] == cr.FAIL]
