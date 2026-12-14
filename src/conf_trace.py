@@ -40,9 +40,25 @@ AVRCP_PID = 0x110E
 AVC_CTYPES = {0x0: "CONTROL", 0x1: "STATUS", 0x2: "SPECIFIC_INQUIRY", 0x3: "NOTIFY", 0x4: "GENERAL_INQUIRY",
               0x8: "NOT_IMPLEMENTED", 0x9: "ACCEPTED", 0xA: "REJECTED", 0xB: "IN_TRANSITION", 0xC: "STABLE",
               0xD: "CHANGED", 0xF: "INTERIM"}
-AVC_OP_VENDOR, AVC_OP_PASSTHROUGH = 0x00, 0x7C
+AVC_OP_VENDOR, AVC_OP_UNIT_INFO, AVC_OP_SUBUNIT_INFO, AVC_OP_PASSTHROUGH = 0x00, 0x30, 0x31, 0x7C
+AVC_OPCODES = {AVC_OP_VENDOR: "VENDOR DEPENDENT", AVC_OP_UNIT_INFO: "UNIT INFO", AVC_OP_SUBUNIT_INFO: "SUBUNIT INFO",
+               AVC_OP_PASSTHROUGH: "PASS THROUGH"}
 BT_SIG_COMPANY = b"\x00\x19\x58"
-AVRCP_PDUS = {0x10: "GetCapabilities", 0x31: "RegisterNotification", 0x50: "SetAbsoluteVolume"}
+# AVRCP v1.6.3 Table 4.5 (PDU IDs of the AVRCP specific AV/C commands)
+AVRCP_PDUS = {0x10: "GetCapabilities", 0x11: "ListPlayerApplicationSettingAttributes",
+              0x12: "ListPlayerApplicationSettingValues", 0x13: "GetCurrentPlayerApplicationSettingValue",
+              0x14: "SetPlayerApplicationSettingValue", 0x15: "GetPlayerApplicationSettingAttributeText",
+              0x16: "GetPlayerApplicationSettingValueText", 0x17: "InformDisplayableCharacterSet",
+              0x18: "InformBatteryStatusOfCT", 0x20: "GetElementAttributes", 0x30: "GetPlayStatus",
+              0x31: "RegisterNotification", 0x40: "RequestContinuingResponse", 0x41: "AbortContinuingResponse",
+              0x50: "SetAbsoluteVolume", 0x60: "SetAddressedPlayer", 0x74: "PlayItem", 0x90: "AddToNowPlaying"}
+# AVRCP v1.6.3 Appendix H (event IDs)
+AVRCP_EVENTS = {0x01: "PLAYBACK_STATUS_CHANGED", 0x02: "TRACK_CHANGED", 0x03: "TRACK_REACHED_END",
+                0x04: "TRACK_REACHED_START", 0x05: "PLAYBACK_POS_CHANGED", 0x06: "BATT_STATUS_CHANGED",
+                0x07: "SYSTEM_STATUS_CHANGED", 0x08: "PLAYER_APPLICATION_SETTING_CHANGED",
+                0x09: "NOW_PLAYING_CONTENT_CHANGED", 0x0A: "AVAILABLE_PLAYERS_CHANGED",
+                0x0B: "ADDRESSED_PLAYER_CHANGED", 0x0C: "UIDS_CHANGED", 0x0D: "VOLUME_CHANGED"}
+CAP_COMPANY_ID, CAP_EVENTS_SUPPORTED = 0x02, 0x03
 EVENT_VOLUME_CHANGED = 0x0D
 
 SIGNALS = {0x01: "DISCOVER", 0x02: "GET_CAPABILITIES", 0x03: "SET_CONFIGURATION", 0x04: "GET_CONFIGURATION",
@@ -239,7 +255,7 @@ class Decoder:
             del self._pending[(h, other, ident)]
             if result != 0:
                 self.channels.append({"handle": h, "psm": req["psm"], "initiator": other, "role": None,
-                                      "opened_t": None, "closed_t": None, "closed_by": None, "refused": result,
+                                      "opened_t": None, "closed_t": None, "closed_by": None, "refused": result, "refused_t": t,
                                       "media": None})
                 return
             initiator = other
@@ -340,6 +356,11 @@ class Decoder:
         return [c for c in self.channels if c["psm"] == PSM_AVDTP and (hs is None or c["handle"] in hs)
                 and (role is None or c["role"] == role)]
 
+    def avctp_channels(self, addr=None, psm=PSM_AVCTP):
+        """AVCTP control (PSM 23) or browsing (PSM 27) channels whose set-up was in the capture."""
+        hs = None if addr is None else set(self.handles_of(addr))
+        return [c for c in self.channels if c["psm"] == psm and (hs is None or c["handle"] in hs)]
+
     def summary(self):
         return {"frames": self.frames, "acl_frames": self.acl_frames, "links": {"0x%03x" % h: a for h, a in
                                                                              self.handles.items()},
@@ -364,15 +385,20 @@ def decode_avrcp(data):
     if len(av) < 3:
         return None
     m["ctype"] = AVC_CTYPES.get(av[0] & 0x0F, "0x%x" % (av[0] & 0x0F))
+    m["subunit"] = av[1]
     m["opcode"] = av[2]
+    m["opcode_name"] = AVC_OPCODES.get(av[2], "0x%02x" % av[2])
+    m["operands"] = bytes(av[3:])
     if av[2] == AVC_OP_PASSTHROUGH and len(av) >= 5:
         m["op_id"] = av[3] & 0x7F
         m["state"] = "released" if av[3] & 0x80 else "pressed"
+    elif av[2] == AVC_OP_VENDOR and len(av) >= 6 and av[3:6] != BT_SIG_COMPANY:
+        m["company"] = av[3:6].hex()
     elif av[2] == AVC_OP_VENDOR and len(av) >= 10 and av[3:6] == BT_SIG_COMPANY:
         pdu, ln = av[6], struct.unpack_from(">H", av, 8)[0]
         params = bytes(av[10:10 + ln])
         m.update(pdu=pdu, pdu_name=AVRCP_PDUS.get(pdu, "0x%02x" % pdu), packet_type=av[7] & 0x3, param_len=ln,
-                 params=params, params_complete=len(av) - 10 >= ln)
+                 params=params, params_complete=len(av) - 10 >= ln, company=BT_SIG_COMPANY.hex())
         if pdu == 0x50 and params:
             m["volume"] = params[0] & 0x7F
             m["volume_top_bit"] = bool(params[0] & 0x80)
@@ -380,6 +406,17 @@ def decode_avrcp(data):
             m["event"] = params[0]
             if params[0] == EVENT_VOLUME_CHANGED and m["cr"] == "response" and len(params) >= 2:
                 m["volume"] = params[1] & 0x7F
+                m["volume_top_bit"] = bool(params[1] & 0x80)
+        elif pdu == 0x10 and params:
+            m["capability_id"] = params[0]
+            if m["cr"] == "response" and len(params) >= 2:
+                n = params[1]
+                size = 3 if params[0] == CAP_COMPANY_ID else 1
+                body = params[2:]
+                m["capability_count"] = n
+                m["capabilities"] = [body[i:i + size].hex() if size == 3 else body[i]
+                                     for i in range(0, min(len(body), n * size) - size + 1, size)]
+                m["capabilities_len_ok"] = len(body) == n * size
     return m
 
 

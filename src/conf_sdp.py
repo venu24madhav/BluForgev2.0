@@ -95,6 +95,105 @@ def a2dp_sink_records(text):
     return [r for r in (parse_record(b) for b in split_records(text)) if AUDIO_SINK in r["classes"]]
 
 
+# ---- raw records (`sdptool records --raw <addr>`): every attribute, including Supported Features (0x0311) -----------------
+# One record looks like:
+#   Sequence
+#   	Attribute 0x0001 - ServiceClassIDList
+#   		Sequence
+#   			UUID16 0x110c - RemoteControlTarget
+#   	Attribute 0x0311
+#   		UINT16 0x0002
+# Values are nested by tab depth. parse_raw() returns, per record, {attr_id: value} where a value is an int, a string,
+# ("uuid", int) or a list (a Sequence / Alternate).
+_RAW_LINE = re.compile(r"^(\t*)(\S.*)$")
+
+
+def _raw_value(text):
+    kind, _, rest = text.partition(" ")
+    rest = rest.strip()
+    if kind.startswith("UUID"):
+        m = re.match(r"(0x[0-9a-fA-F]+)", rest)
+        return ("uuid", int(m.group(1), 16)) if m else ("uuid", None)
+    if kind.startswith(("UINT", "INT")):
+        m = re.match(r"(-?0x[0-9a-fA-F]+|-?\d+)", rest)
+        return int(m.group(1), 0) if m else None
+    if kind == "Bool":
+        return rest == "True"
+    if kind in ("String", "URL"):
+        return rest.replace("\x00", "").rstrip("^@").rstrip()
+    if kind == "Data":
+        return rest
+    return rest or kind
+
+
+def parse_raw(text):
+    """`sdptool records --raw` output -> [ {attr_id: value} ]. Never raises on odd lines (they are skipped)."""
+    lines = []
+    for line in (text or "").splitlines():
+        m = _RAW_LINE.match(line.rstrip("\r"))
+        if m:
+            lines.append((len(m.group(1)), m.group(2).strip()))
+    records, i = [], 0
+
+    def node(i, depth):
+        """Parse the value starting at lines[i] (depth `depth`); returns (value, next index)."""
+        d, t = lines[i]
+        if t in ("Sequence", "Alternate"):
+            out, j = [], i + 1
+            while j < len(lines) and lines[j][0] > d:
+                v, j = node(j, lines[j][0])
+                out.append(v)
+            return out, j
+        return _raw_value(t), i + 1
+
+    while i < len(lines):
+        d, t = lines[i]
+        if d == 0 and t == "Sequence":
+            rec, j = {}, i + 1
+            while j < len(lines) and lines[j][0] > 0:
+                dd, tt = lines[j]
+                m = re.match(r"^Attribute (0x[0-9a-fA-F]+)", tt)
+                if m and dd == 1:
+                    aid = int(m.group(1), 16)
+                    if j + 1 < len(lines) and lines[j + 1][0] > dd:
+                        v, j = node(j + 1, lines[j + 1][0])
+                        rec[aid] = v
+                        continue
+                    rec[aid] = None
+                j += 1
+            records.append(rec)
+            i = j
+        else:
+            i += 1
+    return records
+
+
+def raw_classes(rec):
+    return [u[1] for u in rec.get(0x0001) or [] if isinstance(u, tuple)]
+
+
+def raw_protocol_list(seq):
+    """A protocol descriptor list (a list of [("uuid", x), param, ...]) -> [{"uuid": x, "params": [...]}]."""
+    out = []
+    for p in seq or []:
+        if isinstance(p, list) and p and isinstance(p[0], tuple):
+            out.append({"uuid": p[0][1], "params": [v for v in p[1:] if not isinstance(v, (list, tuple))]})
+    return out
+
+
+def raw_additional_protocols(rec):
+    """Attribute 0x000D: a list of protocol descriptor lists."""
+    return [raw_protocol_list(pl) for pl in rec.get(0x000D) or [] if isinstance(pl, list)]
+
+
+def raw_profiles(rec):
+    out = []
+    for p in rec.get(0x0009) or []:
+        if isinstance(p, list) and p and isinstance(p[0], tuple):
+            out.append({"uuid": p[0][1], "version": next((v for v in p[1:] if isinstance(v, int)), None)})
+    return out
+
+
 def check_sink_record(rec):
     """Checks for one A2DP Sink record -> list of (name, ok, detail). ok None = informational."""
     checks = [("Service class includes Audio Sink (0x110B)", AUDIO_SINK in rec["classes"],

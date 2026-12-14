@@ -29,21 +29,57 @@ COLORS = {cr.PASS: "#1b7f3b", cr.FAIL: "#b3261e", cr.INCONC: "#a15c00", cr.ERROR
           cr.NOT_RUN: "#80868b"}
 
 
-def build(result, meta):
-    """result: conf_runner.run() output. meta: addr, hci, started, finished, trace{...}, ts_docs, overrides..."""
+def _a2dp_dut_rows(prof):
+    return [("Address", prof["addr"]), ("Name", prof.get("name")), ("A2DP Sink record", prof.get("a2dp_sink")),
+            ("A2DP version", prof.get("a2dp_version")), ("AVDTP version", prof.get("avdtp_version")),
+            ("Codecs offered", ", ".join(prof.get("codecs") or []) or None),
+            ("SBC capabilities", _sbc_text(prof.get("sbc_caps"))),
+            ("Delay reporting", prof.get("delay_reporting"))]
+
+
+def _avrcp_dut_rows(prof):
+    def cats(c):
+        return ", ".join("category %d" % x for x in c) if c else None
+
+    def feat(v):
+        return None if v is None else "0x%04X" % v
+    return [("Address", prof["addr"]), ("Name", prof.get("name")),
+            ("AVRCP Target (TG) record", prof.get("tg_record")), ("TG version", prof.get("tg_version")),
+            ("TG supported features", feat(prof.get("tg_features"))), ("TG categories", cats(prof.get("tg_categories"))),
+            ("AVRCP Controller (CT) record", prof.get("ct_record")), ("CT version", prof.get("ct_version")),
+            ("CT supported features", feat(prof.get("ct_features"))), ("CT categories", cats(prof.get("ct_categories"))),
+            ("AVCTP version", prof.get("avctp_version")), ("Browsing", prof.get("browsing")),
+            ("Events the TG supports", ", ".join(prof.get("events_supported") or []) or None)]
+
+
+def suite(name):
+    """What differs between the A2DP Sink and the AVRCP runs: catalogue, order, wording, file names."""
+    if name == "avrcp":
+        import avrcp_conf as m
+        return {"name": "avrcp", "test": "avrcp-conformance", "catalog": m, "order": m.ORDER,
+                "title": "AVRCP profile validation report", "folder_suffix": "_avrcp", "summary_tag": "avrcpconf",
+                "dut_rows": _avrcp_dut_rows, "tcrl": "Traditional.TCRL.p50 (package 105p1)"}
+    return {"name": "a2dp", "test": "conformance", "catalog": cat, "order": cr.ORDER,
+            "title": "A2DP Sink / AVDTP conformance report", "folder_suffix": "", "summary_tag": "conformance",
+            "dut_rows": _a2dp_dut_rows, "tcrl": "package 105p1 (Nov 2026)"}
+
+
+def build(result, meta, suite_name="a2dp"):
+    """result: conf_runner.run() (or avrcp_conf.run()) output. meta: addr, hci, started, finished, trace{...}, ..."""
+    S = suite(suite_name)
     tc = result["testcases"]
-    procs = [result["procedures"][p] for p in cr.ORDER]
+    procs = [result["procedures"][p] for p in S["order"]]
     return {
-        "schema": RESULT_SCHEMA, "kind": "conformance",
-        "tool": {"name": "BluForge", "version": __version__, "catalog_version": cat.CATALOG_VERSION},
-        "disclaimer": cat.DISCLAIMER,
+        "schema": RESULT_SCHEMA, "kind": "conformance", "suite": S["name"],
+        "tool": {"name": "BluForge", "version": __version__, "catalog_version": S["catalog"].CATALOG_VERSION},
+        "disclaimer": S["catalog"].DISCLAIMER,
         "run": meta,
         "dut_profile": result["profile"],
         "counts": {"testcases": cr.counts(tc), "procedures": cr.counts(procs)},
         "procedures": procs,
         "testcases": tc,
         "prompts": result["prompts"],
-        "test_suites": cat.TEST_SUITES,
+        "test_suites": S["catalog"].TEST_SUITES,
     }
 
 
@@ -64,6 +100,7 @@ def _badge(v):
 
 def html_bytes(report):
     e = html.escape
+    S = suite(report.get("suite", "a2dp"))
     run, prof = report["run"], report["dut_profile"]
     rows = []
     for k in VERDICT_ORDER:
@@ -71,11 +108,7 @@ def html_bytes(report):
         if n:
             rows.append("<td>%s</td><td class='n'>%d</td>" % (_badge(k), n))
     counts = "<table class='counts'><tr>%s</tr></table>" % "".join(rows)
-    dut_rows = [("Address", prof["addr"]), ("Name", prof.get("name")), ("A2DP Sink record", prof.get("a2dp_sink")),
-                ("A2DP version", prof.get("a2dp_version")), ("AVDTP version", prof.get("avdtp_version")),
-                ("Codecs offered", ", ".join(prof.get("codecs") or []) or None),
-                ("SBC capabilities", _sbc_text(prof.get("sbc_caps"))),
-                ("Delay reporting", prof.get("delay_reporting"))] + \
+    dut_rows = S["dut_rows"](prof) + \
                [("Declared: " + k.replace("_", " "), v) for k, v in (prof.get("declared") or {}).items()]
     dut = "".join("<tr><th>%s</th><td>%s</td></tr>" % (e(k), e("unknown" if v is None else str(v)))
                   for k, v in dut_rows)
@@ -87,7 +120,8 @@ def html_bytes(report):
         notes = "".join("<li>%s</li>" % e(n) for n in p.get("notes", []))
         procs.append("<section class='proc'><h3>%s %s</h3><p class='sum'>%s</p>%s%s%s</section>" % (
             _badge(p["verdict"]), e(p.get("title") or p["procedure"]),
-            e(cat.PROCEDURES[p["procedure"]]["summary"]),
+            e(S["catalog"].PROCEDURES[p["procedure"]]["summary"]
+              + (" (%s)" % S["catalog"].PROCEDURES[p["procedure"]]["spec"] if S["catalog"].PROCEDURES[p["procedure"]].get("spec") else "")),
             "<p class='reason'>%s</p>" % e(p["reason"]) if p.get("reason") else "",
             "<table class='checks'><tr><th></th><th>Check</th><th>Detail</th></tr>%s</table>" % checks if checks else "",
             "<ul class='notes'>%s</ul>" % notes if notes else ""))
@@ -105,7 +139,7 @@ def html_bytes(report):
         "none imported (titles not shown; see conf_ts_import.py)"
     page = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BluForge A2DP Sink conformance report - %(addr)s</title>
+<title>BluForge %(title)s - %(addr)s</title>
 <style>
 body{font:14px/1.45 -apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#202124;margin:0;background:#f6f7f9}
 header{background:#0b3c5d;color:#fff;padding:18px 28px}header h1{margin:0;font-size:20px}header p{margin:4px 0 0;opacity:.85}
@@ -123,7 +157,7 @@ td.id{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;white-s
 footer{color:#80868b;font-size:12px;padding:20px 28px;text-align:center}
 @media print{body{background:#fff}header{background:#fff;color:#000}.proc{break-inside:avoid}}
 </style></head><body>
-<header><h1>BluForge &mdash; A2DP Sink / AVDTP conformance report</h1>
+<header><h1>BluForge &mdash; %(title)s</h1>
 <p>DUT %(addr)s %(name)s &middot; radio hci%(hci)s on %(host)s &middot; %(started)s &rarr; %(finished)s</p></header>
 <main>
 <p class="disc">%(disclaimer)s</p>
@@ -137,11 +171,12 @@ was read in the test suite; <i>derived</i>: its title and role were checked agai
 <i>group</i>: only the test group was matched. <b>Coverage</b> &mdash; <i>full</i>: BluForge performs the test and judges its
 outcome; <i>partial</i>: only part of it (see the note), so a PASS is not a PASS of the whole test case; <i>none</i>: not covered.
 A &ldquo;partial&rdquo; mark beside a verdict means some linked procedures did not run. Test case list: Bluetooth SIG TCRL
-package 105p1 (Nov 2026).</p>
+%(tcrl)s.</p>
 <table><tr><th>Test case</th><th>Verdict</th><th>Mapping</th><th>Coverage</th><th>Automation</th><th>Basis</th></tr>%(tcs)s</table>
 <h2>Operator prompts</h2><ul>%(prompts)s</ul>
 <h2>Evidence</h2>%(ev)s
 </main><footer>Generated by BluForge %(ver)s &middot; report schema %(schema)s</footer></body></html>""" % {
+        "title": e(S["title"]), "tcrl": e(S["tcrl"]),
         "addr": e(prof["addr"]), "name": e("(%s)" % prof["name"]) if prof.get("name") else "", "hci": run.get("hci"),
         "host": e(str(run.get("host"))), "started": e(str(run.get("started"))), "finished": e(str(run.get("finished"))),
         "disclaimer": e(report["disclaimer"]), "counts": counts, "catv": e(report["tool"]["catalog_version"]),
@@ -161,9 +196,10 @@ def _sbc_text(c):
 def save(report, logs_dir, recorder=None):
     """Write all files; returns the run folder. Never raises on a write problem of the trace (it is noted instead)."""
     run = report["run"]
+    S = suite(report.get("suite", "a2dp"))
     stamp = run.get("stamp") or datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     addr = report["dut_profile"]["addr"].replace(":", "")
-    folder = os.path.join(logs_dir, "conformance", "%s_%s" % (stamp, addr))
+    folder = os.path.join(logs_dir, "conformance", "%s_%s%s" % (stamp, addr, S["folder_suffix"]))
     os.makedirs(folder, exist_ok=True)
     durable.sweep_temp_files(folder)
     if recorder is not None:
@@ -179,7 +215,7 @@ def save(report, logs_dir, recorder=None):
     tcc = report["counts"]["testcases"]
     fails = [r["id"] for r in report["testcases"] if r["verdict"] == cr.FAIL]
     errs = [p["procedure"] for p in report["procedures"] if p["verdict"] == cr.ERROR]
-    summary = {"test": "conformance", "addr": report["dut_profile"]["addr"], "hci": run.get("hci"),
+    summary = {"test": S["test"], "addr": report["dut_profile"]["addr"], "hci": run.get("hci"),
                "duration_s": run.get("duration_s"), "pass": not fails and not errs,
                "fail_reasons": (["FAIL: %s" % ", ".join(fails[:8]) + (" ..." if len(fails) > 8 else "")] if fails else [])
                + (["tester ERROR in: %s" % ", ".join(errs)] if errs else []),
@@ -190,6 +226,6 @@ def save(report, logs_dir, recorder=None):
     os.makedirs(cdir, exist_ok=True)
     doc = {"schema": RESULT_SCHEMA, "tool": {"name": "BluForge", "version": __version__}, "summary": summary,
            "events": [], "samples": []}
-    durable.atomic_write_bytes(os.path.join(cdir, "%s_conformance_%s.json" % (stamp, addr)),
+    durable.atomic_write_bytes(os.path.join(cdir, "%s_%s_%s.json" % (stamp, S["summary_tag"], addr)),
                                json.dumps(doc, indent=1, default=str).encode())
     return folder, summary

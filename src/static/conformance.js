@@ -1,6 +1,7 @@
-/* Conformance panel (A2DP Sink / AVDTP) on the Classic tab. Vanilla JS, no libraries.
-   Starts a c_conformance job, shows each procedure's verdict as it finishes, puts operator prompts on screen and
-   sends the answers back (/api/conformance/answer), and links the HTML report when the run ends.
+/* Conformance panels on the Classic tab: A2DP Sink / AVDTP (prefix "cf", job c_conformance) and AVRCP profile
+   validation (prefix "av", job c_avrcp_conformance). Vanilla JS, no libraries. One panel: starts its job, shows each
+   procedure's verdict as it finishes, puts operator prompts on screen and sends the answers back
+   (/api/conformance/answer), and links the HTML report when the run ends.
    Live data arrives through app.js's SSE stream (window.BF.hooks). All text from the server is set with
    textContent, never innerHTML. */
 (function () {
@@ -10,11 +11,6 @@
 
   const VCLASS = { "PASS": "pass", "FAIL": "fail", "INCONCLUSIVE": "inconc", "NOT APPLICABLE": "na", "NOT RUN": "notrun",
                    "ERROR": "err", "running": "run" };
-  let catalog = null;
-  let currentJob = null;          // job id of the conformance run being shown
-  let currentPrompt = null;
-
-  function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -30,13 +26,28 @@
     if (!r.ok || (j && j.ok === false)) throw new Error((j && (j.error || j.msg)) || r.statusText);
     return j;
   }
-  function radio() { const v = parseInt($("c_dev").value, 10); return isNaN(v) ? null : v; }
-  function dutAddr() { return $("c_addr").value.trim().toUpperCase(); }
+  function radio() { const v = parseInt(document.getElementById("c_dev").value, 10); return isNaN(v) ? null : v; }
+  function dutAddr() { return document.getElementById("c_addr").value.trim().toUpperCase(); }
   function badge(v) { return el("span", "cf-v " + (VCLASS[v] || ""), v); }
+
+  function reportUrl(rel) {
+    // summary.report = "conformance/<stamp>_<ADDR>[_avrcp]/report.html" (relative to the logs folder)
+    const parts = String(rel).split("/");
+    return "/api/conformance/run/" + encodeURIComponent(parts[1]) + "/report.html";
+  }
+  window.BFConformance = { reportUrl: reportUrl };
+
+  // cfg: prefix (element ids), tool (job kind), test (summary.test), catalogUrl, what (wording)
+  function panel(cfg) {
+  if (!document.getElementById(cfg.prefix + "_group")) return;
+  let catalog = null;
+  let currentJob = null;          // job id of the run being shown
+  let currentPrompt = null;
+  function $(id) { return document.getElementById(id.replace(/^cf_/, cfg.prefix + "_")); }
 
   // ---------------------------------------------------------------- catalogue
   async function loadCatalog() {
-    try { catalog = await req("/api/conformance/catalog"); } catch (e) { $("cf_procs").textContent = "catalogue unavailable: " + e.message; return; }
+    try { catalog = await req(cfg.catalogUrl); } catch (e) { $("cf_procs").textContent = "catalogue unavailable: " + e.message; return; }
     const box = $("cf_procs");
     box.innerHTML = "";
     catalog.order.forEach(function (k) {
@@ -56,10 +67,10 @@
   function renderCatalog() {
     const s = catalog.summary;
     const imp = (catalog.imported || []).map(function (d) { return (d.revision || d.file) + " " + (d.date || ""); }).join(", ");
-    $("cf_cat_note").textContent = "Catalogue " + catalog.version + ": " + s.total + " Sink-side SIG test cases (" + s.source + "): " + s.coverage.full +
+    $("cf_cat_note").textContent = "Catalogue " + catalog.version + ": " + s.total + " " + cfg.what + " SIG test cases (" + s.source + "): " + s.coverage.full +
       " fully and " + s.coverage.partial + " partly run by a BluForge procedure, " + s.coverage.none + " not covered. Test-suite titles: " + (imp || "not imported (run conf_ts_import.py with the SIG test-suite PDFs to show official titles and list every test case)") + ". " +
       catalog.disclaimer;
-    const tb = document.querySelector("#cf_catTable tbody");
+    const tb = $("cf_catTable").querySelector("tbody");
     tb.innerHTML = "";
     catalog.testcases.forEach(function (t) {
       const tr = el("tr");
@@ -82,17 +93,17 @@
     const a = dutAddr();
     if (h === null) { alert("Select a radio first."); return; }
     if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(a)) { alert("Select or enter the DUT's Bluetooth address first."); return; }
-    const procs = Array.prototype.map.call(document.querySelectorAll("#cf_procs input:checked"), function (c) { return c.value; });
+    const procs = Array.prototype.map.call($("cf_procs").querySelectorAll("input:checked"), function (c) { return c.value; });
     if (!procs.length) { alert("Select at least one procedure."); return; }
     const declare = {};
-    document.querySelectorAll(".cf-decl").forEach(function (s) { if (s.value) declare[s.dataset.key] = s.value === "yes"; });
+    $("cf_group").querySelectorAll(".cf-decl").forEach(function (s) { if (s.value) declare[s.dataset.key] = s.value === "yes"; });
     const params = { addr: a, procedures: procs.length === catalog.order.length ? [] : procs, operator: $("cf_operator").value,
                      declare: declare, no_trace: !$("cf_trace").checked };
     try {
-      const r = await req("/api/start", { tool: "c_conformance", dev: h, params: params });
+      const r = await req("/api/start", { tool: cfg.tool, dev: h, params: params });
       prepareProgress(procs, r.job_id);
     } catch (e) {
-      alert("Could not start the conformance run: " + e.message);
+      alert("Could not start the " + cfg.what + " run: " + e.message);
     }
   }
 
@@ -102,12 +113,12 @@
     $("cf_result").classList.add("hidden");
     $("cf_progress_wrap").classList.remove("hidden");
     $("cf_progress_cap").textContent = "Procedures - run " + jobId;
-    const tb = document.querySelector("#cf_progress tbody");
+    const tb = $("cf_progress").querySelector("tbody");
     tb.innerHTML = "";
     catalog.order.forEach(function (k) {
       const p = catalog.procedures[k];
       const tr = el("tr");
-      tr.id = "cf_row_" + k;
+      tr.id = cfg.prefix + "_row_" + k;
       tr.appendChild(el("td", null, p.title));
       tr.appendChild(el("td", null, p.automation === "assisted" ? "operator" : "auto"));
       const v = el("td"); v.appendChild(badge(procs.indexOf(k) === -1 ? "NOT RUN" : "queued")); tr.appendChild(v);
@@ -154,13 +165,13 @@
 
   // ---------------------------------------------------------------- summary
   function showSummary(o) {
-    document.querySelectorAll("#cf_progress .cf-v").forEach(function (b) {
+    $("cf_progress").querySelectorAll(".cf-v").forEach(function (b) {
       if (b.textContent === "queued" || b.textContent === "running") { b.textContent = "NOT RUN"; b.className = "cf-v notrun"; }
     });
     const box = $("cf_result");
     box.className = "c-result " + (o.pass ? "pass" : "fail");
     box.innerHTML = "";
-    box.appendChild(el("h4", null, (o.pass ? "No failures" : "Failures found") + " - conformance run on " + o.addr));
+    box.appendChild(el("h4", null, (o.pass ? "No failures" : "Failures found") + " - " + cfg.what + " run on " + o.addr));
     const ul = el("ul");
     const v = o.verdicts || {};
     ul.appendChild(el("li", null, "SIG test cases: " + Object.keys(v).sort().map(function (k) { return k + " " + v[k]; }).join(", ")));
@@ -177,13 +188,6 @@
     box.classList.remove("hidden");
   }
 
-  function reportUrl(rel) {
-    // summary.report = "conformance/<stamp>_<ADDR>/report.html" (relative to the logs folder)
-    const parts = String(rel).split("/");
-    return "/api/conformance/run/" + encodeURIComponent(parts[1]) + "/report.html";
-  }
-  window.BFConformance = { reportUrl: reportUrl };
-
   // ---------------------------------------------------------------- enablement + stream
   function enable() {
     const h = radio();
@@ -194,9 +198,9 @@
     if ($("cf_start").disabled !== off) $("cf_start").disabled = off;
   }
 
-  BF.hooks.push(function (evt) {
+  BF.hooks.push(function (evt, kind) {
     if (evt.type === "render") { enable(); return; }
-    if (evt.type === "status" && evt.job && evt.job.kind === "c_conformance") {
+    if (evt.type === "status" && evt.job && evt.job.kind === cfg.tool) {
       if (evt.event === "started" && evt.job.id !== currentJob) {
         prepareProgress(catalog ? catalog.order : [], evt.job.id);       // started from another browser
       }
@@ -207,17 +211,23 @@
     let o;
     try { o = JSON.parse(evt.text); } catch (e) { return; }
     if (!o || !o.m) return;
-    if (currentJob === null && (o.m === "proc_start" || o.m === "prompt")) prepareProgress(catalog ? catalog.order : [], evt.job_id);
+    if (currentJob === null && kind === cfg.tool && (o.m === "proc_start" || o.m === "prompt")) prepareProgress(catalog ? catalog.order : [], evt.job_id);
     if (evt.job_id !== currentJob) return;
     if (o.m === "proc_start") setVerdict(o.procedure, "running");
     else if (o.m === "check") addCheck(o);
     else if (o.m === "proc_done") setVerdict(o.procedure, o.verdict, o.reason);
     else if (o.m === "prompt") showPrompt(o);
     else if (o.m === "prompt_done" && o.id === currentPrompt) hidePrompt();
-    else if (o.m === "summary" && o.test === "conformance") showSummary(o);
+    else if (o.m === "summary" && o.test === cfg.test) showSummary(o);
   });
 
   $("cf_start").addEventListener("click", start);
-  $("c_dev").addEventListener("change", enable);
+  document.getElementById("c_dev").addEventListener("change", enable);
   loadCatalog().then(enable);
+  }
+
+  panel({ prefix: "cf", tool: "c_conformance", test: "conformance", catalogUrl: "/api/conformance/catalog",
+          what: "A2DP Sink conformance" });
+  panel({ prefix: "av", tool: "c_avrcp_conformance", test: "avrcp-conformance", catalogUrl: "/api/avrcp-conformance/catalog",
+          what: "AVRCP validation" });
 })();

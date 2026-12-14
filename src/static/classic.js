@@ -7,7 +7,7 @@
   const BF = window.BF;
   if (!BF) { console.error("classic.js needs app.js (window.BF)"); return; }
 
-  const JOB_LABEL = { c_a2dp: "A2DP stream", c_a2dp_series: "A2DP test", c_load: "Realistic Classic interference", c_traffic: "Realistic Classic traffic", c_avrcp_watch: "AVRCP button watch", c_cycle: "Connect cycling", c_hfp: "HFP call", c_conformance: "Conformance (A2DP Sink / AVDTP)" };
+  const JOB_LABEL = { c_a2dp: "A2DP stream", c_a2dp_series: "A2DP test", c_load: "Realistic Classic interference", c_traffic: "Realistic Classic traffic", c_avrcp_watch: "AVRCP button watch", c_cycle: "Connect cycling", c_hfp: "HFP call", c_conformance: "Conformance (A2DP Sink / AVDTP)", c_avrcp_conformance: "AVRCP profile validation" };
   const ADDR_RE = /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
   const MAX_POINTS = 300;
   const ACL_CAP = "ACL throughput, exact (kbit/s) - TX sent / controller-completed / RX";
@@ -453,6 +453,15 @@
     box.appendChild(ul);
     const rl = reportLinks(sm, gdev);
     if (rl) box.appendChild(rl);
+    if (sm.report && (sm.test === "conformance" || sm.test === "avrcp-conformance") && window.BFConformance) {
+      const wrap = el("div", "c-reports");
+      wrap.appendChild(el("span", "c-reports-label", "Report: "));
+      const a = el("a", "c-report-link", "View (HTML)");
+      a.href = window.BFConformance.reportUrl(sm.report);
+      a.target = "_blank"; a.rel = "noopener";
+      wrap.appendChild(a);
+      box.appendChild(wrap);
+    }
   }
 
   // The saved A2DP test series of every unit, for the before/after comparison.
@@ -782,7 +791,7 @@
       else if (o.m === "series_run") resetLive("A2DP test, run " + o.run + " of " + o.of);
       else if (o.m === "prompt" && isOpJob(evt.job_id)) showOpPrompt(o, evt.job_id);
       else if (o.m === "prompt_done") hideOpPrompt(evt.job_id, o.id);
-      else if (o.m === "summary" && o.test !== "conformance") { showResult(o, dev_); $("c_result").classList.remove("hidden"); if (o.test === "a2dp_series") loadSeries(); }
+      else if (o.m === "summary" && o.test !== "conformance" && o.test !== "avrcp-conformance") { showResult(o, dev_); $("c_result").classList.remove("hidden"); if (o.test === "a2dp_series") loadSeries(); }
       return;
     }
     consoleLine(text, dev_);

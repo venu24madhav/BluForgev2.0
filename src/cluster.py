@@ -766,6 +766,19 @@ class Cluster:
             self.mark_offline(u, e)
             return 502, {}, json.dumps({"error": "resource %s did not answer: %s" % (u.eid, e)}).encode()
 
+    def fetch_conformance(self, folder, name):
+        """A file of a conformance / AVRCP validation run that lives on a resource (the run folder names the time and
+        the DUT, not the unit, so the online resources are asked in turn). (status, headers, body) or None."""
+        for u in self._peers_online():
+            try:
+                st, hdr, data = self.call(u, "GET", "/api/conformance/run/%s/%s" % (folder, name), None, 20.0)
+            except Exception as e:
+                self.mark_offline(u, e)
+                continue
+            if st == 200:
+                return st, hdr, data
+        return None
+
     def fetch_result(self, name):
         """A saved Classic result of a resource, listed as '<base>__<file>'. (status, headers, body) or None if not a resource file."""
         m = FILE_PREFIX.match(name or "")
