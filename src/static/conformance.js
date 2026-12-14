@@ -30,12 +30,13 @@
   function dutAddr() { return document.getElementById("c_addr").value.trim().toUpperCase(); }
   function badge(v) { return el("span", "cf-v " + (VCLASS[v] || ""), v); }
 
-  function reportUrl(rel) {
+  function reportUrl(rel, file) {
     // summary.report = "conformance/<stamp>_<ADDR>[_avrcp]/report.html" (relative to the logs folder)
     const parts = String(rel).split("/");
-    return "/api/conformance/run/" + encodeURIComponent(parts[1]) + "/report.html";
+    return "/api/conformance/run/" + encodeURIComponent(parts[1]) + "/" + (file || "report.html");
   }
-  window.BFConformance = { reportUrl: reportUrl };
+  function hasPdf(rel) { return /_avrcp\//.test(String(rel)); }   // AVRCP runs also write report.pdf
+  window.BFConformance = { reportUrl: reportUrl, hasPdf: hasPdf };
 
   // cfg: prefix (element ids), tool (job kind), test (summary.test), catalogUrl, what (wording)
   function panel(cfg) {
@@ -182,6 +183,13 @@
       a.href = reportUrl(o.report);
       a.target = "_blank"; a.rel = "noopener";
       li.appendChild(a);
+      if (hasPdf(o.report)) {
+        const pa = el("a", "lf-link", "PDF");
+        pa.href = reportUrl(o.report, "report.pdf");
+        pa.target = "_blank"; pa.rel = "noopener";
+        li.appendChild(document.createTextNode(" \u00b7 "));
+        li.appendChild(pa);
+      }
       box.appendChild(ul);
       ul.appendChild(li);
     } else box.appendChild(ul);

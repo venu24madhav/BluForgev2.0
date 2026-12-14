@@ -71,7 +71,7 @@ CLASSIC_JOB_KINDS = ("c_a2dp", "c_load", "c_traffic", "c_avrcp_watch", "c_cycle"
                      "c_avrcp_conformance")
 CONF_DIR = os.path.join(os.path.dirname(RESULTS_DIR), "conformance")
 CONF_FOLDER_RE = re.compile(r"^\d{8}-\d{6}_[0-9A-F]{12}(_avrcp)?$")       # A2DP runs, and AVRCP runs (_avrcp)
-CONF_FILES = {"report.html": "text/html; charset=utf-8", "report.json": "application/json",
+CONF_FILES = {"report.html": "text/html; charset=utf-8", "report.pdf": "application/pdf", "report.json": "application/json",
               "testcases.csv": "text/csv", "trace.btsnoop": "application/octet-stream"}
 PROMPT_ID_RE = re.compile(r"^p\d{1,4}$")
 ANSWER_RE = re.compile(r"^[a-z][a-z ]{0,19}$")
