@@ -55,6 +55,7 @@ import cluster as clustermod
 from cluster import LOCAL_HEADER
 
 CLUSTER = None         # set in main(): a cluster.Cluster when this server should also show its resources' radios
+import avrcp_conf
 import conf_catalog
 import conf_runner
 import conf_ts_import
@@ -65,10 +66,11 @@ CLASSIC = os.path.join(HERE, "bluforge_classic.py")
 RESULTS_DIR = os.path.join(os.environ.get("BLUFORGE_LOGS") or os.path.join(os.path.dirname(HERE), "logs"), "classic")
 CAPTURE_DIR = os.path.join(os.environ.get("BLUFORGE_LOGS") or os.path.join(os.path.dirname(HERE), "logs"), "captures")
 BLE_KINDS = ("adv", "interfere", "sniff")
-OPERATOR_KINDS = ("c_conformance", "c_hfp", "c_avrcp_watch")      # jobs that read operator answers on stdin
-CLASSIC_JOB_KINDS = ("c_a2dp", "c_load", "c_traffic", "c_avrcp_watch", "c_cycle", "c_hfp", "c_conformance")
+OPERATOR_KINDS = ("c_conformance", "c_avrcp_conformance", "c_hfp", "c_avrcp_watch")      # jobs that read operator answers on stdin
+CLASSIC_JOB_KINDS = ("c_a2dp", "c_load", "c_traffic", "c_avrcp_watch", "c_cycle", "c_hfp", "c_conformance",
+                     "c_avrcp_conformance")
 CONF_DIR = os.path.join(os.path.dirname(RESULTS_DIR), "conformance")
-CONF_FOLDER_RE = re.compile(r"^\d{8}-\d{6}_[0-9A-F]{12}$")
+CONF_FOLDER_RE = re.compile(r"^\d{8}-\d{6}_[0-9A-F]{12}(_avrcp)?$")       # A2DP runs, and AVRCP runs (_avrcp)
 CONF_FILES = {"report.html": "text/html; charset=utf-8", "report.json": "application/json",
               "testcases.csv": "text/csv", "trace.btsnoop": "application/octet-stream"}
 PROMPT_ID_RE = re.compile(r"^p\d{1,4}$")
@@ -796,6 +798,28 @@ def build_classic_argv(name, dev, p):
         _flag(a, "--no-trace", p.get("no_trace") is True)
         _opt(a, "--latency", _num(p.get("latency"), "latency ms", 20, 2000))
         return a
+    if name == "c_avrcp_conformance":
+        a += ["avrcp-conformance", _addr(p)]
+        procs = p.get("procedures") or []
+        if not isinstance(procs, list) or any(x not in avrcp_conf.ORDER for x in procs):
+            raise ValueError("procedures must be a list of: " + ", ".join(avrcp_conf.ORDER))
+        if procs:
+            a += ["--procedures", ",".join(procs)]
+        a += ["--operator", _choice(p.get("operator"), "operator", ("gui", "none"), default="gui")]
+        decl = p.get("declare")
+        decl = {} if decl is None else decl
+        if not isinstance(decl, dict):
+            raise ValueError("declare must be an object")
+        for k, v in decl.items():
+            if k not in ("dut_can_connect", "dut_can_disconnect"):
+                raise ValueError("unknown DUT profile key %r" % k)
+            if v is None:
+                continue
+            if not isinstance(v, bool):
+                raise ValueError("DUT profile value for %s must be true, false or null" % k)
+            a += ["--declare", "%s=%s" % (k, "yes" if v else "no")]
+        _flag(a, "--no-trace", p.get("no_trace") is True)
+        return a
     if name == "c_cycle":
         a += ["cycle", _addr(p), "-n", str(_num(p.get("count"), "cycles", 1, 1000, default=10))]
         _opt(a, "--gap", _num(p.get("gap"), "gap", 1, 60, cast=float))
@@ -957,6 +981,21 @@ def conformance_catalog():
                                  for e in conf_catalog.CATALOG.values()), key=lambda e: e["id"]),
             "groups": conf_catalog.GROUPS, "summary": conf_catalog.summary(),
             "test_suites": conf_catalog.TEST_SUITES, "imported": conf_ts_import.load_meta()}
+
+
+def avrcp_conformance_catalog():
+    """The same shape as conformance_catalog(), for the AVRCP profile validation."""
+    titles = conf_ts_import.load()
+    if titles:
+        avrcp_conf.merge_imported(titles)
+    return {"version": avrcp_conf.CATALOG_VERSION, "disclaimer": avrcp_conf.DISCLAIMER, "order": avrcp_conf.ORDER,
+            "procedures": {k: dict(v, testcases=avrcp_conf.tests_for_procedure(k))
+                           for k, v in avrcp_conf.PROCEDURES.items()},
+            "testcases": sorted(({k: e[k] for k in ("id", "group", "kind", "mapping", "coverage", "automation", "procedures",
+                                                    "ts_title", "reason", "note")}
+                                 for e in avrcp_conf.CATALOG.values()), key=lambda e: e["id"]),
+            "groups": avrcp_conf.GROUPS, "summary": avrcp_conf.summary(),
+            "test_suites": avrcp_conf.TEST_SUITES, "imported": conf_ts_import.load_meta()}
 
 
 def conformance_file(folder, name):
@@ -1226,9 +1265,23 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif path == "/api/conformance/catalog":
             self._send(200, conformance_catalog())
+        elif path == "/api/avrcp-conformance/catalog":
+            self._send(200, avrcp_conformance_catalog())
         elif path.startswith("/api/conformance/run/"):
             parts = path.split("/")
             hit = conformance_file(parts[4], parts[5]) if len(parts) == 6 else None
+            if hit is None and merged and len(parts) == 6 and CONF_FOLDER_RE.match(parts[4]) and parts[5] in CONF_FILES:
+                got = cluster_safe(CLUSTER.fetch_conformance, None, parts[4], parts[5])   # the run was on a resource
+                if got is not None:
+                    st, hdr, data = got
+                    self.send_response(st)
+                    for k in ("Content-Type", "Content-Disposition", "Content-Security-Policy"):
+                        if hdr.get(k):
+                            self.send_header(k, hdr[k])
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
             if hit is None:
                 return self._send(404, {"error": "no such report file"})
             with open(hit[0], "rb") as f:

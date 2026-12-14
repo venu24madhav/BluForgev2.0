@@ -177,6 +177,66 @@ class Station:
         if self.recorder:
             self.recorder.stop()
 
+    # ---- AVRCP (avrcp_conf.py)
+    def sdp_raw(self):
+        """Every attribute of every SDP record (`sdptool records --raw`): the AVRCP checks need Supported Features."""
+        if not shutil.which("sdptool"):
+            return False, "sdptool is not installed (bluez-deprecated): the SDP records cannot be read"
+        rc, txt = bc._run(["sdptool", "-i", "hci%d" % self.hci, "records", "--raw", self.addr], 45)
+        if "Attribute 0x" in txt:
+            return True, txt
+        return False, "sdptool could not read the DUT's records: %s" % (txt.strip().splitlines() or ["no output"])[-1]
+
+    def connect_device(self, timeout=30):
+        if not self.bz.get(self.dp, bc.IF_DEVICE, "Paired"):
+            raise cr.StationError("%s is not paired on hci%d - pair it first" % (self.addr, self.hci))
+        self._call("Connect", None, timeout)
+
+    def _avrcp_uuid(self):
+        """BlueZ's AVRCP profile to (dis)connect: the controller side if the DUT has a Target record, else the target
+        side. Both use the one AVCTP control channel of the link."""
+        uuids = [str(u).lower() for u in (self.bz.get(self.dp, bc.IF_DEVICE, "UUIDs") or [])]
+        return AVRCP_TG_UUID if any(u.startswith("0000110c") for u in uuids) else AVRCP_CT_UUID
+
+    def avrcp_connected(self):
+        return bool(self.bz.get(self.dp, IF_MEDIA_CONTROL, "Connected"))
+
+    def connect_avrcp(self, timeout=20):
+        self._call("ConnectProfile", self._avrcp_uuid(), timeout)
+
+    def disconnect_avrcp(self, timeout=15):
+        self._call("DisconnectProfile", self._avrcp_uuid(), timeout)
+
+    def passthrough(self, key):
+        """Send one PASS THROUGH press + release through BlueZ (org.bluez.MediaControl1)."""
+        method = PASSTHROUGH_METHODS.get(key)
+        if method is None:
+            raise cr.StationError("BlueZ cannot send %s" % key)
+        try:
+            self.bz.call(self.dp, IF_MEDIA_CONTROL, method, None, 5000)
+        except bc.ClassicError as e:
+            raise cr.StationError("MediaControl1.%s: %s" % (method, e))
+
+    def transport_volume(self):
+        tp, p = self.bz.transport(self.addr)
+        return int(p["Volume"]) if tp and p and p.get("Volume") is not None else None
+
+    def set_volume(self, v):
+        tp, _p = self.bz.transport(self.addr)
+        if not tp:
+            raise cr.StationError("no A2DP transport")
+        try:
+            self.bz.set(tp, bc.IF_TRANSPORT, "Volume", bc.GLib.Variant("q", int(v)))
+        except bc.ClassicError as e:
+            raise cr.StationError("set Volume: %s" % e)
+
+
+IF_MEDIA_CONTROL = "org.bluez.MediaControl1"
+AVRCP_TG_UUID = "0000110c-0000-1000-8000-00805f9b34fb"
+AVRCP_CT_UUID = "0000110e-0000-1000-8000-00805f9b34fb"
+PASSTHROUGH_METHODS = {"PLAY": "Play", "STOP": "Stop", "PAUSE": "Pause", "FORWARD": "Next", "BACKWARD": "Previous",
+                       "VOLUME_UP": "VolumeUp", "VOLUME_DOWN": "VolumeDown"}
+
 
 # ------------------------------------------------------------------------------------------------ operator I/O
 def stdin_asker(station, interactive):
@@ -311,5 +371,80 @@ def add_parser(sub_fn):
     q.add_argument("--overrides", default=None, help="reviewer mapping file (see conf_catalog.load_overrides)")
     q.add_argument("--no-trace", action="store_true", help="do not record the HCI trace (weaker evidence)")
     q.add_argument("--latency", type=int, default=100, help="stream latency ms")
+    q.add_argument("--scan", type=int, default=20)
+    return q
+
+
+# ------------------------------------------------------------------------------------------------ AVRCP job
+def job_avrcp_conformance(a, bz):
+    """AVRCP profile validation (avrcp_conf.py): same flow, operator prompts and report as the A2DP run."""
+    import avrcp_conf as av
+    addr = bc.norm_addr(a.addr)
+    procs = [p.strip() for p in a.procedures.split(",") if p.strip()] if a.procedures else None
+    bad = sorted(set(procs or []) - set(av.ORDER))
+    if bad:
+        bc.die("unknown procedure(s): %s (valid: %s)" % (", ".join(bad), ", ".join(av.ORDER)))
+    declared = {}
+    for it in a.declare or []:
+        k, _, v = it.partition("=")
+        if k not in ("dut_can_connect", "dut_can_disconnect") or v.lower() not in ("yes", "no", "true", "false"):
+            bc.die("--declare expects dut_can_connect or dut_can_disconnect = yes|no")
+        declared[k] = v.lower() in ("yes", "true")
+    bc.ensure_powered(bz)
+    bc.ensure_device(bz, addr, a.scan)
+    if not bz.get(bz.dev_path(addr), bc.IF_DEVICE, "Paired"):
+        bc.die("%s is not paired on hci%d - pair it first" % (addr, bz.hci))
+    titles = conf_ts_import.load()
+    if titles:
+        n, _ = av.merge_imported(titles)
+        bc.say("*", "test-suite titles: %d AVRCP test cases matched" % n)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    t_start = time.time()
+    st = Station(bz, addr, a.audio_user, use_trace=not a.no_trace)
+    if st.trace_error:
+        bc.say("!", st.trace_error)
+    ask = None
+    if a.operator == "gui":
+        ask = stdin_asker(st, interactive=False)
+    elif a.operator == "tty":
+        ask = stdin_asker(st, interactive=sys.stdin.isatty())
+    op = cr.Operator(ask, emit=bc.emit)
+    bc.say("*", "AVRCP validation on %s via hci%d: %s; operator: %s" % (
+        addr, bz.hci, ", ".join(procs) if procs else "all procedures", a.operator))
+    try:
+        result = av.run(st, op, procs, declared, say=bc.say, emit=bc.emit)
+    finally:
+        st.close()
+    t_end = time.time()
+    meta = {"stamp": stamp, "addr": addr, "hci": bz.hci, "host": socket.gethostname(), "kernel": os.uname().release,
+            "started": datetime.datetime.fromtimestamp(t_start, datetime.timezone.utc).isoformat(timespec="seconds"),
+            "finished": datetime.datetime.fromtimestamp(t_end, datetime.timezone.utc).isoformat(timespec="seconds"),
+            "duration_s": round(t_end - t_start, 1), "operator": a.operator, "procedures_selected": procs,
+            "ts_documents": conf_ts_import.load_meta(),
+            "trace": {"notes": ([st.trace_error] if st.trace_error else [])
+                      + (st.recorder.integrity()["notes"] if st.recorder else [])}}
+    report = conf_report.build(result, meta, "avrcp")
+    try:
+        folder, summary = conf_report.save(report, bc.LOG_DIR, st.recorder)
+        bc.say("*", "report: %s" % os.path.join(folder, "report.html"))
+    except OSError as e:
+        bc.say("!", "could not save the report (%s)" % e)
+        summary = {"test": "avrcp-conformance", "addr": addr, "pass": False, "fail_reasons": ["report not saved: %s" % e]}
+    summary["verdicts"] = report["counts"]["testcases"]
+    bc.emit(m="summary", **summary)
+    c = report["counts"]["testcases"]
+    bc.say("+" if summary.get("pass") else "x", "RESULT: %s" % ", ".join("%s %d" % (k, v) for k, v in sorted(c.items())))
+    return 0 if summary.get("pass") else 2
+
+
+def add_avrcp_parser(sub_fn):
+    import avrcp_conf as av
+    q = sub_fn("avrcp-conformance", "AVRCP profile validation (BluForge procedures linked to SIG AVRCP test cases)")
+    q.add_argument("--procedures", default="", help="comma list (default: all): " + ", ".join(av.ORDER))
+    q.add_argument("--operator", choices=["none", "tty", "gui"], default="none",
+                   help="who answers prompts for the assisted procedures")
+    q.add_argument("--declare", action="append", default=[], metavar="KEY=yes|no",
+                   help="DUT profile facts: dut_can_connect, dut_can_disconnect")
+    q.add_argument("--no-trace", action="store_true", help="do not record the HCI trace (most checks need it)")
     q.add_argument("--scan", type=int, default=20)
     return q

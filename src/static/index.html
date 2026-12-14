@@ -607,6 +607,49 @@
       </details>
     </fieldset>
 
+    <fieldset class="lf-group" id="av_group">
+      <legend>B. AVRCP profile validation (checks against the AVRCP v1.6.3 specification, traceable to SIG test-case IDs; host plays the phone)</legend>
+      <p class="note" style="margin:0 0 8px">Validates the DUT's AVRCP Target and Controller: its SDP records, the AVCTP control
+        channel, the PASS THROUGH commands its categories make mandatory, GetCapabilities, notifications, absolute volume and the
+        commands its buttons send. Every verdict comes from the HCI trace. Pre-compliance and interoperability testing only: not a
+        Bluetooth SIG Validated Test System, and the results are not qualification results. Uses the selected radio and DUT
+        above; the DUT must be paired. The run releases and reconnects the DUT.</p>
+      <div class="lf-row">
+        <div class="lf-field"><label>Procedures</label>
+          <div class="lf-radio-checks cf-procs" id="av_procs"><span class="note">loading catalogue...</span></div></div>
+      </div>
+      <div class="lf-row">
+        <div class="lf-field"><label>Operator</label>
+          <select class="lf-input" id="av_operator">
+            <option value="gui">I am at the bench (answer prompts here)</option>
+            <option value="none">Unattended (skip assisted procedures)</option>
+          </select></div>
+        <div class="lf-field"><label>DUT can connect by itself</label>
+          <select class="lf-input cf-decl" data-key="dut_can_connect"><option value="">ask</option><option value="yes">yes</option><option value="no">no</option></select></div>
+        <div class="lf-field"><label>DUT can disconnect by itself</label>
+          <select class="lf-input cf-decl" data-key="dut_can_disconnect"><option value="">ask</option><option value="yes">yes</option><option value="no">no</option></select></div>
+        <label class="lf-check"><input type="checkbox" id="av_trace" checked> record HCI trace (evidence)</label>
+        <span class="spacer"></span>
+        <button class="lf-btn primary" id="av_start">Start AVRCP validation</button>
+      </div>
+      <div class="cf-prompt hidden" id="av_prompt">
+        <div class="cf-prompt-text" id="av_prompt_text"></div>
+        <div class="c-btns" id="av_prompt_btns"></div>
+      </div>
+      <div class="lf-tablewrap hidden" id="av_progress_wrap">
+        <div class="cap" id="av_progress_cap">Procedures</div>
+        <table class="lf-table" id="av_progress"><thead><tr><th>Procedure</th><th>Type</th><th>Verdict</th><th>Checks</th></tr></thead><tbody></tbody></table>
+      </div>
+      <div class="c-result hidden" id="av_result"></div>
+      <details class="cf-cat" id="av_cat">
+        <summary>SIG AVRCP test-case catalogue and coverage</summary>
+        <div class="note" id="av_cat_note"></div>
+        <div class="lf-tablewrap"><table class="lf-table" id="av_catTable">
+          <thead><tr><th>SIG test case</th><th>Group</th><th>Mapping</th><th>Coverage</th><th>Automation</th><th>BluForge procedures / reason</th></tr></thead>
+          <tbody></tbody></table></div>
+      </details>
+    </fieldset>
+
     <div class="c-result hidden" id="c_result"></div>
 
     <fieldset class="lf-group">
