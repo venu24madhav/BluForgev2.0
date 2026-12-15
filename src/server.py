@@ -56,6 +56,7 @@ from cluster import LOCAL_HEADER
 
 CLUSTER = None         # set in main(): a cluster.Cluster when this server should also show its resources' radios
 import avrcp_conf
+import hfp_conf
 import conf_catalog
 import conf_runner
 import conf_ts_import
@@ -66,11 +67,11 @@ CLASSIC = os.path.join(HERE, "bluforge_classic.py")
 RESULTS_DIR = os.path.join(os.environ.get("BLUFORGE_LOGS") or os.path.join(os.path.dirname(HERE), "logs"), "classic")
 CAPTURE_DIR = os.path.join(os.environ.get("BLUFORGE_LOGS") or os.path.join(os.path.dirname(HERE), "logs"), "captures")
 BLE_KINDS = ("adv", "interfere", "sniff")
-OPERATOR_KINDS = ("c_conformance", "c_avrcp_conformance", "c_hfp", "c_avrcp_watch")      # jobs that read operator answers on stdin
+OPERATOR_KINDS = ("c_conformance", "c_avrcp_conformance", "c_hfp_conformance", "c_hfp", "c_avrcp_watch")      # jobs that read operator answers on stdin
 CLASSIC_JOB_KINDS = ("c_a2dp", "c_load", "c_traffic", "c_avrcp_watch", "c_cycle", "c_hfp", "c_conformance",
-                     "c_avrcp_conformance")
+                     "c_avrcp_conformance", "c_hfp_conformance")
 CONF_DIR = os.path.join(os.path.dirname(RESULTS_DIR), "conformance")
-CONF_FOLDER_RE = re.compile(r"^\d{8}-\d{6}_[0-9A-F]{12}(_avrcp)?$")       # A2DP runs, and AVRCP runs (_avrcp)
+CONF_FOLDER_RE = re.compile(r"^\d{8}-\d{6}_[0-9A-F]{12}(_avrcp|_hfp)?$")  # A2DP runs, AVRCP (_avrcp) and HFP (_hfp) runs
 CONF_FILES = {"report.html": "text/html; charset=utf-8", "report.pdf": "application/pdf", "report.json": "application/json",
               "testcases.csv": "text/csv", "trace.btsnoop": "application/octet-stream"}
 PROMPT_ID_RE = re.compile(r"^p\d{1,4}$")
@@ -798,11 +799,12 @@ def build_classic_argv(name, dev, p):
         _flag(a, "--no-trace", p.get("no_trace") is True)
         _opt(a, "--latency", _num(p.get("latency"), "latency ms", 20, 2000))
         return a
-    if name == "c_avrcp_conformance":
-        a += ["avrcp-conformance", _addr(p)]
+    if name in ("c_avrcp_conformance", "c_hfp_conformance"):
+        mod = avrcp_conf if name == "c_avrcp_conformance" else hfp_conf
+        a += ["avrcp-conformance" if mod is avrcp_conf else "hfp-conformance", _addr(p)]
         procs = p.get("procedures") or []
-        if not isinstance(procs, list) or any(x not in avrcp_conf.ORDER for x in procs):
-            raise ValueError("procedures must be a list of: " + ", ".join(avrcp_conf.ORDER))
+        if not isinstance(procs, list) or any(x not in mod.ORDER for x in procs):
+            raise ValueError("procedures must be a list of: " + ", ".join(mod.ORDER))
         if procs:
             a += ["--procedures", ",".join(procs)]
         a += ["--operator", _choice(p.get("operator"), "operator", ("gui", "none"), default="gui")]
@@ -996,6 +998,20 @@ def avrcp_conformance_catalog():
                                  for e in avrcp_conf.CATALOG.values()), key=lambda e: e["id"]),
             "groups": avrcp_conf.GROUPS, "summary": avrcp_conf.summary(),
             "test_suites": avrcp_conf.TEST_SUITES, "imported": conf_ts_import.load_meta()}
+
+
+def hfp_conformance_catalog():
+    """The same shape as conformance_catalog(), for the HFP profile validation."""
+    titles = conf_ts_import.load()
+    if titles:
+        hfp_conf.merge_imported(titles)
+    return {"version": hfp_conf.CATALOG_VERSION, "disclaimer": hfp_conf.DISCLAIMER, "order": hfp_conf.ORDER,
+            "procedures": {k: dict(v, testcases=hfp_conf.tests_for_procedure(k)) for k, v in hfp_conf.PROCEDURES.items()},
+            "testcases": sorted(({k: e[k] for k in ("id", "group", "kind", "mapping", "coverage", "automation", "procedures",
+                                                    "ts_title", "reason", "note")}
+                                 for e in hfp_conf.CATALOG.values()), key=lambda e: e["id"]),
+            "groups": hfp_conf.GROUPS, "summary": hfp_conf.summary(),
+            "test_suites": hfp_conf.TEST_SUITES, "imported": conf_ts_import.load_meta()}
 
 
 def conformance_file(folder, name):
@@ -1267,6 +1283,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, conformance_catalog())
         elif path == "/api/avrcp-conformance/catalog":
             self._send(200, avrcp_conformance_catalog())
+        elif path == "/api/hfp-conformance/catalog":
+            self._send(200, hfp_conformance_catalog())
         elif path.startswith("/api/conformance/run/"):
             parts = path.split("/")
             hit = conformance_file(parts[4], parts[5]) if len(parts) == 6 else None

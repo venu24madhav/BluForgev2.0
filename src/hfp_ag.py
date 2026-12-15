@@ -12,8 +12,12 @@ AT+CHLD=?), volume sync (AT+VGS/AT+VGM), codec connection (+BCS / AT+BCS,
 AT+BCC; HFP 4.11.3), caller-id (AT+CLIP), call control (ATA, AT+CHUP, ATD, AT+CLCC), HSP button (AT+CKPD),
 and AG-initiated incoming-call / call-active / call-end indicators.
 
-Not implemented (reported as ERROR to the HF, as the spec allows): three-way
-calling (+CHLD actions), voice recognition, enhanced call control.
+Also, for the HFP profile validation (hfp_conf.py): HF indicators (AT+BIND / AT+BIEV), last number redial
+(AT+BLDN), call reject (AT+CHUP while ringing), subscriber number (AT+CNUM), operator name (AT+COPS), and a log of
+every command the HF sent and every line the AG sent, with a time stamp (`rx`, `tx`). Three-way calling actions
+(AT+CHLD=<n>) are answered OK only when the AG claims three-way calling (validation runs do; the call test does not).
+
+Not implemented (reported as ERROR to the HF, as the spec allows): voice recognition, enhanced call control.
 """
 import re
 import socket
@@ -29,7 +33,7 @@ HF_ECNR, HF_THREEWAY, HF_CLIP, HF_VOICE_RECOG, HF_VOL, HF_ENH_STATUS, HF_ENH_CTR
 HF_FEATURE_NAMES = ["EC/NR", "three-way calling", "caller ID", "voice recognition", "remote volume",
                     "enhanced call status", "enhanced call control", "codec negotiation", "HF indicators",
                     "eSCO S4", "enhanced voice recognition status", "voice recognition text"]
-CODEC_CVSD, CODEC_MSBC = 1, 2
+CODEC_CVSD, CODEC_MSBC, CODEC_LC3_SWB = 1, 2, 3
 CODEC_NAMES = {1: "CVSD", 2: "mSBC", 3: "LC3-SWB"}
 RING_REPEAT_S = 3.0                     # HFP 4.13: RING "shall be repeated" while alerting; interval is ours
 
@@ -46,11 +50,29 @@ class HfpError(Exception):
     pass
 
 
+HF_INDICATORS = (1, 2)                  # HF indicators the AG supports (Assigned Numbers): 1 enhanced safety, 2 battery level
+CHLD_VALUES = "(0,1,1x,2,2x,3,4)"
+# AG features of the profile validation: everything BluForge can drive from the AG side, so the HF sends every
+# optional part of the SLC it supports (codec list, AT+CHLD=?, AT+BIND).
+VALIDATION_FEATURES = AG_THREEWAY | AG_REJECT_CALL | AG_ENH_CALL_STATUS | AG_EXT_ERR | AG_CODEC_NEG | AG_HF_IND | AG_ESCO_S4
+
+
 class AudioGateway:
-    def __init__(self, link, features=AG_REJECT_CALL | AG_EXT_ERR | AG_CODEC_NEG, log=None):
+    def __init__(self, link, features=AG_REJECT_CALL | AG_EXT_ERR | AG_CODEC_NEG, log=None, clock=None):
         self.link = link
         self.features = features
         self.log = log or (lambda *a: None)
+        self.clock = clock or time.time
+        self.rx = []                        # (time, command) of every complete command from the HF
+        self.tx = []                        # (time, line) of every line the AG sent
+        self.hf_inds = None                 # AT+BIND=<list>
+        self.bind_test = self.bind_read = False
+        self.chld_test = False
+        self.hf_ind_values = {}             # AT+BIEV
+        self.redial = False                 # AT+BLDN
+        self.dialed = None                  # ATD<number>;
+        self.rejected = False               # AT+CHUP while the call was alerting
+        self.bia = {}                       # AT+BIA: indicator -> reported (call, callsetup, callheld always are)
         self.buf = b""
         self.hf_features = 0
         self.hf_codecs = [CODEC_CVSD]       # CVSD is mandatory; replaced by the HF's AT+BAC list
@@ -70,14 +92,15 @@ class AudioGateway:
         self.events = []                    # (time, what) protocol timeline
         self.answered = False
         self.hung_up = False
-        self.t_start = time.time()
+        self.t_start = self.clock()
 
     # ---- transport
     def _mark(self, what):
-        self.events.append((round(time.time() - self.t_start, 3), what))
+        self.events.append((round(self.clock() - self.t_start, 3), what))
 
     def send(self, line):
         self.log("AG> " + line)
+        self.tx.append((self.clock(), line))
         self.link.send(("\r\n%s\r\n" % line).encode())
 
     def ok(self):
@@ -104,6 +127,7 @@ class AudioGateway:
             line = line.strip(b"\n ").decode("ascii", "replace")
             if line:
                 cmds.append(line)
+                self.rx.append((self.clock(), line))
         return cmds
 
     # ---- commands from the HF
@@ -145,16 +169,56 @@ class AudioGateway:
             self.ok()
             self._after_cmer()
         elif u == "AT+CHLD=?":
-            self.send("+CHLD: (0,1)")
+            self.send("+CHLD: %s" % (CHLD_VALUES if self.features & AG_THREEWAY else "(0,1)"))
             self.ok()
+            self.chld_test = True
         elif u.startswith("AT+CHLD="):
-            self.err()
+            if self.features & AG_THREEWAY and re.match(r"^[0-4]\d?$", u.split("=", 1)[1]):
+                self.ok()
+                self._mark("chld=" + u.split("=", 1)[1])
+            else:
+                self.err()
+        elif u == "AT+BIND=?":
+            self.send("+BIND: (%s)" % ",".join(str(i) for i in HF_INDICATORS))
+            self.ok()
+            self.bind_test = True
+        elif u == "AT+BIND?":
+            for i in HF_INDICATORS:
+                self.send("+BIND: %d,1" % i)
+            self.ok()
+            self.bind_read = True
+        elif u.startswith("AT+BIND="):
+            inds = [int(x) for x in u.split("=", 1)[1].split(",")]
+            self.hf_inds = inds
+            self.ok()
+            self._mark("bind=%s" % ",".join(str(i) for i in inds))
+        elif u.startswith("AT+BIEV="):
+            ind, val = [int(x) for x in u.split("=", 1)[1].split(",")]
+            self.hf_ind_values[ind] = val
+            self.ok()
+            self._mark("biev %d=%d" % (ind, val))
+        elif u == "AT+BLDN":
+            self.ok(); self.redial = True; self._mark("hf_redial")
+            self.outgoing_call()
+        elif u == "AT+CNUM":
+            self.send('+CNUM: ,"%s",145,,4' % self.number)
+            self.ok()
+        elif u == "AT+COPS?":
+            self.send('+COPS: 0,0,"BluForge"')
+            self.ok()
+        elif u.startswith("AT+COPS=") or u.startswith("AT+VTS=") or u == "AT+BTRH?":
+            self.ok()
         elif u.startswith("AT+VGS="):
             self.speaker = int(u.split("=")[1]); self.ok(); self._mark("vgs=%d" % self.speaker)
         elif u.startswith("AT+VGM="):
             self.mic = int(u.split("=")[1]); self.ok(); self._mark("vgm=%d" % self.mic)
         elif u.startswith("AT+CLIP="):
             self.clip_on = u.split("=")[1].strip() == "1"
+            self.ok()
+        elif u.startswith("AT+BIA="):
+            for i, v in enumerate(u.split("=", 1)[1].split(",")):
+                if v.strip() in ("0", "1") and i < len(INDICATORS):
+                    self.bia[INDICATORS[i][0]] = v.strip() == "1"
             self.ok()
         elif u.startswith("AT+CCWA=") or u.startswith("AT+NREC=") \
                 or u.startswith("AT+BIA=") or u.startswith("AT+CMEE=") or u.startswith("AT+XAPL=") or u.startswith("AT+IPHONEACCEV="):
@@ -178,12 +242,17 @@ class AudioGateway:
             self.ok(); self.answered = True; self._mark("answered")
             self.set_ind("call", 1); self.set_ind("callsetup", 0)
         elif u == "AT+CHUP":
-            self.ok(); self.hung_up = True; self._mark("hf_hangup")
+            self.ok(); self.hung_up = True
+            if self.cind["callsetup"] == 1 and not self.cind["call"]:
+                self.rejected = True; self._mark("hf_reject")     # HFP 4.14: reject an incoming call
+            else:
+                self._mark("hf_hangup")
             self.set_ind("call", 0); self.set_ind("callsetup", 0)
         elif u.startswith("ATD"):
-            self.ok(); self._mark("hf_dial")
-            self.set_ind("callsetup", 2); self.set_ind("callsetup", 3)
-            self.set_ind("call", 1); self.set_ind("callsetup", 0)
+            if len(u) < 4:
+                raise ValueError("ATD without a number")
+            self.ok(); self._mark("hf_dial"); self.dialed = cmd[3:].rstrip(";")
+            self.outgoing_call()
         elif u == "AT+CLCC":
             if self.cind["call"]:
                 self.send('+CLCC: 1,0,0,0,0,"%s",145' % self.number)
@@ -197,10 +266,26 @@ class AudioGateway:
             self.slc = True
             self._mark("slc_up")
 
+    def bia_off(self, name):
+        """HFP 4.34: AT+BIA turns single indicators off; call, callsetup and callheld cannot be turned off."""
+        return name not in ("call", "callsetup", "callheld") and self.bia.get(name) is False
+
+    def threeway_both(self):
+        return bool(self.features & AG_THREEWAY and self.hf_features & HF_THREEWAY)
+
+    def hf_ind_both(self):
+        return bool(self.features & AG_HF_IND and self.hf_features & HF_HF_IND)
+
     def _slc_complete(self):
-        # CMER enable is the final mandatory step; with codec negotiation the HF
-        # also sends AT+BAC first, which we have already handled by then.
-        return self.cmer_on
+        # HFP 4.2.1: AT+CMER ends the SLC set-up, unless both sides support three-way calling (then AT+CHLD=? follows)
+        # or HF indicators (then AT+BIND=, AT+BIND=? and AT+BIND? follow). AT+BAC comes earlier (handled by then).
+        if not self.cmer_on:
+            return False
+        if self.threeway_both() and not self.chld_test:
+            return False
+        if self.hf_ind_both() and not self.bind_read:
+            return False
+        return True
 
     def _after_cmer(self):
         pass
@@ -220,8 +305,8 @@ class AudioGateway:
         self.bcs_pending, self.bcs_result = codec_id, None
         self.send("+BCS: %d" % codec_id)
         self._mark("bcs %d" % codec_id)
-        end = time.time() + timeout
-        while self.bcs_result is None and time.time() < end:
+        end = self.clock() + timeout
+        while self.bcs_result is None and self.clock() < end:
             self.pump(0.2)
         if self.bcs_result is None:
             self.bcs_pending, self.bcs_result = None, "timeout"
@@ -232,14 +317,14 @@ class AudioGateway:
         if self.cind.get(name) == value:
             return
         self.cind[name] = value
-        if self.cmer_on:
+        if self.cmer_on and not self.bia_off(name):
             self.send("+CIEV: %d,%d" % (IDX[name], value))
         self._mark("ciev %s=%d" % (name, value))
 
     def establish_slc(self, timeout=10.0):
         """Run until the HF has completed SLC setup (or timeout)."""
-        end = time.time() + timeout
-        while time.time() < end and not self.slc:
+        end = self.clock() + timeout
+        while self.clock() < end and not self.slc:
             self.pump(0.3)
         return self.slc
 
@@ -254,13 +339,20 @@ class AudioGateway:
         self.send("RING")
         if self.clip_on:
             self.send('+CLIP: "%s",145' % self.number)
-        self._last_ring = time.time()
+        self._last_ring = self.clock()
         self._mark("ring")
 
     def keep_ringing(self):
         """Repeat RING while the call is still alerting (HFP 4.13: repeated until answered or interrupted)."""
-        if self.cind["callsetup"] == 1 and not self.cind["call"] and time.time() - self._last_ring >= RING_REPEAT_S:
+        if self.cind["callsetup"] == 1 and not self.cind["call"] and self.clock() - self._last_ring >= RING_REPEAT_S:
             self.alert()
+
+    def outgoing_call(self):
+        """HFP 4.18-4.20: the AG reports the outgoing call: callsetup 2 (dialing), 3 (alerting), then active."""
+        self.set_ind("callsetup", 2)
+        self.set_ind("callsetup", 3)
+        self.set_ind("call", 1)
+        self.set_ind("callsetup", 0)
 
     def activate_call(self):
         self.set_ind("call", 1)
