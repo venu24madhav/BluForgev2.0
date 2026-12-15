@@ -268,6 +268,8 @@ _COVERED = {
 _VARIANT = {"SDP:v1.7", "SDP:v1.8", "SDP:v1.9", "SDP:v1.10", "SDP:wbs", "SDP:swb", "SLC:3way", "SLC:no3way",
             "SLC:codec", "SLC:hfind", "BAC:2", "BAC:3", "LINK:2:T1", "LINK:2:T2", "LINK:3:T1", "LINK:3:T2"}
 _PASSIVE = {("dut", "BIEV"), ("dut", "VGS:report"), ("dut", "VGM:report")}
+# checks that need a person at the device: without one the test case is NOT RUN, not INCONCLUSIVE
+_ATTENDED = {("dut", "VGS:button")}
 
 _REASONS = [
     (("SLC/BI-01", "SLC/BV-11", "HFI/BI-01", "CFD/BI-01", "CGSIT/SFC"),
@@ -1148,6 +1150,8 @@ def testcase_verdicts(results, profile):
             if e["tag"][1] in _VARIANT:
                 row.update(verdict=NA, basis="%s: this variant does not apply to the device (its version, features or "
                                              "the link settings used)" % p)
+            elif e["tag"] in _ATTENDED:
+                row.update(verdict=NOT_RUN, basis="%s: needs a person at the device" % p)
             else:
                 row.update(verdict=NOT_RUN if e["tag"] in _PASSIVE else INCONC,
                            basis="%s: no evidence for this test case" % p)
