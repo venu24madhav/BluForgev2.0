@@ -26,8 +26,8 @@ RULES = [
     ("AT+BIND", r"^AT\+BIND=%s(,%s)*$" % (_N, _N), "AT+BIND=<indicator ID>[,<indicator ID>...]"),
     ("AT+BIEV", r"^AT\+BIEV=%s,\d{1,10}$" % _N, "AT+BIEV=<indicator ID>,<value>"),
     ("AT+BIA", r"^AT\+BIA=[01]?(,[01]?)*$", "AT+BIA=[<0|1>][,[<0|1>]...]"),
-    ("AT+VGS", r"^AT\+VGS=(\d|1[0-5])$", "AT+VGS=<0-15>"),
-    ("AT+VGM", r"^AT\+VGM=(\d|1[0-5])$", "AT+VGM=<0-15>"),
+    ("AT+VGS", r"^AT\+VGS=0?(\d|1[0-5])$", "AT+VGS=<0-15>"),  # V.250 decimal constant: a leading 0 is allowed
+    ("AT+VGM", r"^AT\+VGM=0?(\d|1[0-5])$", "AT+VGM=<0-15>"),  # V.250 decimal constant: a leading 0 is allowed
     ("AT+CLIP", r"^AT\+CLIP=[01]$", "AT+CLIP=<0|1>"),
     ("AT+CCWA", r"^AT\+CCWA=[01]$", "AT+CCWA=<0|1>"),
     ("AT+CMEE", r"^AT\+CMEE=[01]$", "AT+CMEE=<0|1>"),
