@@ -413,9 +413,10 @@ class Report(unittest.TestCase):
             self.assertTrue(summary["pass"], summary)
             with open(os.path.join(folder, "report.html"), encoding="utf-8") as f:
                 page = f.read()
-            for s in ("HFP profile validation report", "In plain words", "How to read this report", "SLC/BV-06-C",
-                      "section 4.2.1.1", "not a Bluetooth SIG qualification", "of the 144 HFP Hands-Free test cases",
-                      "Century Gothic"):
+            for s in ("HFP profile test report", "What the device supports", "Key performance indicators", "Use cases",
+                      "How to read this report", "SLC/BV-06-C", "Industry target (HFP sets no number)",
+                      "HFP v1.10 Table 6.14", "not a Bluetooth SIG qualification", "of the 144 HFP Hands-Free test cases",
+                      "Century Gothic", "\u2264 1000 ms"):
                 self.assertIn(s, page)
             self.assertNotIn("<svg class=\"chart", page)
             with open(os.path.join(folder, "report.pdf"), "rb") as f:
@@ -433,11 +434,61 @@ class Report(unittest.TestCase):
         m = rh.build(conf_report.build(res, {"addr": ADDR, "hci": 1, "started": "2026-12-15T10:00:00+00:00", "stamp": "x"},
                                        "hfp"))
         self.assertEqual(m["verdict"]["level"], "fail")
-        rows = [r for r in m["sections"][0]["blocks"][0]["rows"] if isinstance(r, list) and r[1].get("status") == "fail"]
-        self.assertTrue(rows)
-        self.assertEqual(rows[0][3]["text"], "section 4.2.1.1")
-        self.assertIn("SLC/BV-02-C", rows[0][4]["text"])
+        titles = [x["title"] for x in m["sections"]]
+        self.assertEqual(titles[:3], ["What the device supports", "Key performance indicators", "Use cases"])
+        # the use case names what went wrong and the spec section
+        uc = [r for r in m["sections"][2]["blocks"][0]["rows"] if r[0].get("status") == "fail"]
+        self.assertTrue(uc)
+        self.assertIn("4.2.1.1", m["verdict"]["detail"])
+        # the appendix lists the failed SIG test case
+        app = m["sections"][4]["blocks"][1]["rows"]
+        self.assertTrue(any("SLC/BV-02-C FAIL" in r[4]["text"] for r in app))
         self.assertNotIn("cards", m)
+        self.assertNotIn("plain", m)
+
+
+class Kpis(unittest.TestCase):
+    def test_h2_stats_and_gaps(self):
+        import hfp_audio as ha
+
+        def f(q, ok=True):
+            return bytes((1, ha.H2_SEQ[q], 0xAD if ok else 0)) + bytes(57)
+        st = ha.h2_stats(bytes(100) + f(0) + f(1) + f(3) + f(0, False) + f(1))
+        self.assertEqual((st["frames_ok"], st["frames_lost"], st["frames_bad"], st["lead_in_bytes"]), (4, 1, 1, 100))
+        self.assertEqual(ha.gap_stats([0.0075, 0.03], 0.01), {"first_rx_ms": 10, "max_gap_ms": 30.0, "dropouts": 1})
+        self.assertEqual(ha.gap_stats([], None)["dropouts"], None)
+
+    def test_kpis_targets_and_sources(self):
+        _st, res = run()
+        k = {(r["area"], r["kpi"]): r for r in res["kpis"]}
+        slc = k[("Connection", "Hands-Free connection ready (link + set-up commands)")]
+        self.assertEqual((slc["basis"], slc["verdict"]), ("industry", cr.PASS))
+        link = k[("HD voice (mSBC)", "Audio link type and settings")]
+        self.assertEqual((link["basis"], link["source"], link["verdict"]), ("spec", "HFP v1.10 Table 6.14", cr.PASS))
+        self.assertEqual(k[("Calls", "Incoming call rejected on the device")]["verdict"], hf.NOT_CHECKED)
+        for r in res["kpis"]:                   # every spec target names a section; no industry target claims one
+            self.assertTrue(r["source"].startswith(hf.SPEC) if r["basis"] == "spec" else r["source"] == hf.INDUSTRY, r)
+
+    def test_below_target_is_not_a_spec_failure(self):
+        _st, res = run()
+        r = res["procedures"]["audio_msbc"]
+        r["evidence"]["sco_ms"] = 900
+        r["evidence"].setdefault("audio", {}).update(
+            dropouts=3, max_gap_ms=45.0, seconds=3,
+            msbc={"frames_ok": 380, "frames_lost": 15, "frames_bad": 5, "frame_error_pct": 5.0})
+        k = {(x["area"], x["kpi"]): x for x in hf.kpis(res["procedures"], res["profile"])}
+        self.assertEqual(k[("HD voice (mSBC)", "Call audio link set-up time")]["verdict"], hf.BELOW)
+        self.assertEqual(k[("HD voice (mSBC)", "Microphone audio dropouts (pauses over 20 ms)")]["verdict"], hf.BELOW)
+        self.assertEqual(k[("HD voice (mSBC)", "HD voice frames lost or corrupted")]["verdict"], hf.BELOW)
+        self.assertNotIn(cr.FAIL, {x["verdict"] for x in k.values()})
+
+    def test_unexpected_drop_counted(self):
+        _st, res = run()
+        prof = dict(res["profile"], link_drops=["volume"])
+        k = {(x["area"], x["kpi"]): x for x in hf.kpis(res["procedures"], prof)}
+        d = k[("Connection", "Unexpected disconnections during the test")]
+        self.assertEqual(d["verdict"], hf.BELOW)
+        self.assertIn("Volume synchronisation", d["measured"])
 
 
 class Server(unittest.TestCase):
