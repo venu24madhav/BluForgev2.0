@@ -256,9 +256,9 @@ def failed(res, p):
 class AtSyntax(unittest.TestCase):
     def test_good_and_bad(self):
         for c in ("AT+BRSF=959", "AT+BAC=1,2", "AT+CMER=3,0,0,1", "AT+CHLD=?", "AT+CHLD=12", "AT+BIND=1,2", "AT+BIEV=2,80",
-                  "AT+VGS=15", "ATD+15551234;", "ATD>3;", "AT+BLDN", "ATA", "AT+CHUP", "AT+NREC=0", "AT+BIA=0,1,,1"):
+                  "AT+VGS=15", "AT+VGS=09", "AT+VGM=07", "ATD+15551234;", "ATD>3;", "AT+BLDN", "ATA", "AT+CHUP", "AT+NREC=0", "AT+BIA=0,1,,1"):
             self.assertTrue(hfp_at.check(c)[0], c)
-        for c in ("AT+VGS=16", "AT+CMER=3,0,0,2", "ATD123", "AT+NREC=1", "AT+CHLD=9", "AT+BAC=", "AT+CLIP=2"):
+        for c in ("AT+VGS=16", "AT+VGS=016", "AT+CMER=3,0,0,2", "ATD123", "AT+NREC=1", "AT+CHLD=9", "AT+BAC=", "AT+CLIP=2"):
             self.assertIs(hfp_at.check(c)[0], False, c)
         for c in ("AT+XAPL=0000-0000-0100,7", "AT+CKPD=200", "AT+FOO"):
             self.assertIsNone(hfp_at.check(c)[0], c)
