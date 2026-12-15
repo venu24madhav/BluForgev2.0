@@ -52,8 +52,22 @@ def _avrcp_dut_rows(prof):
             ("Events the TG supports", ", ".join(prof.get("events_supported") or []) or None)]
 
 
+def _hfp_dut_rows(prof):
+    return [("Address", prof["addr"]), ("Name", prof.get("name")), ("Hands-Free record", prof.get("hf_record")),
+            ("HFP version", prof.get("version")), ("RFCOMM channel", prof.get("channel")),
+            ("SDP supported features", ", ".join(prof.get("sdp_feature_names") or []) or None),
+            ("AT+BRSF features", ", ".join(prof.get("hf_brsf_names") or []) or None),
+            ("Codecs (AT+BAC)", ", ".join(prof.get("codecs") or []) or None),
+            ("HF indicators (AT+BIND)", ", ".join(prof.get("hf_indicators") or []) or None)]
+
+
 def suite(name):
     """What differs between the A2DP Sink and the AVRCP runs: catalogue, order, wording, file names."""
+    if name == "hfp":
+        import hfp_conf as m
+        return {"name": "hfp", "test": "hfp-conformance", "catalog": m, "order": m.ORDER,
+                "title": "HFP profile validation report", "folder_suffix": "_hfp", "summary_tag": "hfpconf",
+                "dut_rows": _hfp_dut_rows, "tcrl": "Traditional.TCRL.p50 (package 105p1)"}
     if name == "avrcp":
         import avrcp_conf as m
         return {"name": "avrcp", "test": "avrcp-conformance", "catalog": m, "order": m.ORDER,
@@ -80,6 +94,7 @@ def build(result, meta, suite_name="a2dp"):
         "testcases": tc,
         "prompts": result["prompts"],
         "test_suites": S["catalog"].TEST_SUITES,
+        **({"kpis": result["kpis"]} if "kpis" in result else {}),
     }
 
 
@@ -210,11 +225,14 @@ def save(report, logs_dir, recorder=None):
             run.setdefault("trace", {}).setdefault("notes", []).append("trace not saved: %s" % e)
     run["folder"] = folder
     durable.atomic_write_bytes(os.path.join(folder, "testcases.csv"), csv_bytes(report))
-    if S["name"] == "avrcp":
-        # customer report in the Candela style (charts, plain words, spec section per check), HTML and PDF
-        import report_avrcp_conf
+    if S["name"] in ("avrcp", "hfp"):
+        # customer report in the Candela style (plain words, one results table, spec section per check), HTML and PDF
         import report_render
-        model = report_avrcp_conf.build(report)
+        if S["name"] == "hfp":
+            import report_hfp_conf as rmod
+        else:
+            import report_avrcp_conf as rmod
+        model = rmod.build(report)
         durable.atomic_write_bytes(os.path.join(folder, "report.html"), report_render.render_html(model).encode("utf-8"))
         try:
             durable.atomic_write_bytes(os.path.join(folder, "report.pdf"), report_render.render_pdf(model))

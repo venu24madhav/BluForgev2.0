@@ -15,6 +15,7 @@ import os
 import select
 import shutil
 import socket
+import struct
 import sys
 import time
 
@@ -446,5 +447,317 @@ def add_avrcp_parser(sub_fn):
     q.add_argument("--declare", action="append", default=[], metavar="KEY=yes|no",
                    help="DUT profile facts: dut_can_connect, dut_can_disconnect")
     q.add_argument("--no-trace", action="store_true", help="do not record the HCI trace (most checks need it)")
+    q.add_argument("--scan", type=int, default=20)
+    return q
+
+
+# ------------------------------------------------------------------------------------------------ HFP station
+HFP_HF_UUID = "0000111e-0000-1000-8000-00805f9b34fb"
+HFP_AG_UUID = "0000111f-0000-1000-8000-00805f9b34fb"
+AG_PROFILE_PATH = "/org/bluforge/hfp_ag"
+PROFILE_XML = """<node><interface name='org.bluez.Profile1'>
+<method name='Release'/>
+<method name='NewConnection'><arg type='o' direction='in'/><arg type='h' direction='in'/><arg type='a{sv}' direction='in'/></method>
+<method name='RequestDisconnection'><arg type='o' direction='in'/></method></interface></node>"""
+# AG SupportedFeatures in its SDP record: three-way calling (bit 0), wide band speech (5), super wide band speech (8)
+AG_SDP_FEATURES = 0x0121
+
+
+SOL_BLUETOOTH = 274
+BT_PKT_STATUS = 16            # setsockopt: deliver the controller's packet status flag with each received SCO packet
+BT_SCM_PKT_STATUS = 0x03      # its control message type
+
+
+class HfpStation(Station):
+    """The tester for hfp_conf.py: BluForge's own RFCOMM channel to the DUT (it is the Audio Gateway), the kernel's SCO
+    socket for the voice link, and the SCO watcher for the link parameters. The HCI trace runs as for AVRCP."""
+
+    def __init__(self, bz, addr, use_trace=True):
+        super().__init__(bz, addr, None, use_trace)
+        import sco_watch
+        self.local = bz.get(bz.adapter, bc.IF_ADAPTER, "Address")
+        self.watch = sco_watch.ScoWatch(self.hci).start()
+        self._incoming = []
+        self._reg = None
+
+    def close(self):
+        self.ag_listen_stop()
+        try:
+            self.watch.stop()
+        except Exception:
+            pass
+        super().close()
+
+    # ---- RFCOMM (the service level connection)
+    def hfp_release_system(self):
+        """If the system's HFP Audio Gateway (PipeWire / oFono through BlueZ) holds the DUT's Hands-Free service, release
+        it: the DUT accepts one service level connection at a time."""
+        try:
+            self._call("DisconnectProfile", HFP_HF_UUID, 10)
+        except cr.StationError:
+            pass
+        self.pump(0.5)
+
+    def rfcomm_connect(self, channel, timeout=15):
+        s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
+        try:
+            s.bind((self.local, 0))
+            s.settimeout(timeout)
+            s.connect((self.addr, channel))
+        except OSError:
+            s.close()
+            raise
+        return s
+
+    # ---- RFCOMM from the DUT: BluForge's own Audio Gateway record (org.bluez.ProfileManager1)
+    def _profile_method(self, conn, sender, path, iface, method, params, inv):
+        if method == "NewConnection":
+            try:
+                idx = params.unpack()[1]
+                fd = inv.get_message().get_unix_fd_list().get(idx)
+                self._incoming.append(socket.socket(fileno=fd))
+            except Exception as e:                  # noqa: BLE001 - reported as no connection
+                bc.say("!", "HFP AG NewConnection: %s" % e)
+        inv.return_value(None)
+
+    def ag_listen_start(self):
+        if self._reg is not None:
+            return
+        info = bc.Gio.DBusNodeInfo.new_for_xml(PROFILE_XML).interfaces[0]
+        reg = self.bz.conn.register_object(AG_PROFILE_PATH, info, self._profile_method, None, None)
+        opts = {"Name": bc.GLib.Variant("s", "BluForge Audio Gateway"), "Role": bc.GLib.Variant("s", "server"),
+                "Features": bc.GLib.Variant("q", AG_SDP_FEATURES), "AutoConnect": bc.GLib.Variant("b", False),
+                "RequireAuthentication": bc.GLib.Variant("b", True)}
+        try:
+            self.bz.call("/org/bluez", "org.bluez.ProfileManager1", "RegisterProfile",
+                         bc.GLib.Variant("(osa{sv})", (AG_PROFILE_PATH, HFP_AG_UUID, opts)))
+        except bc.ClassicError as e:
+            self.bz.conn.unregister_object(reg)
+            if "AlreadyExists" in str(e) or "Already" in str(e):
+                raise cr.StationError("the unit's sound server (PipeWire or oFono) already offers the Hands-Free Audio "
+                                      "Gateway, so BluForge cannot offer its own for the device to connect to")
+            raise cr.StationError("could not offer an Audio Gateway service: %s" % e)
+        self._reg = reg
+
+    def ag_accept(self, timeout):
+        end = time.time() + timeout
+        while not self._incoming and time.time() < end and not bc.STOP.is_set():
+            bc.pump(0.2)
+        return self._incoming.pop(0) if self._incoming else None
+
+    def ag_listen_stop(self):
+        if self._reg is None:
+            return
+        try:
+            self.bz.call("/org/bluez", "org.bluez.ProfileManager1", "UnregisterProfile",
+                         bc.GLib.Variant("(o)", (AG_PROFILE_PATH,)))
+        except bc.ClassicError:
+            pass
+        self.bz.conn.unregister_object(self._reg)
+        self._reg = None
+        for s in self._incoming:
+            s.close()
+        self._incoming = []
+
+    # ---- voice link
+    def sco_open(self, codec, timeout=10):
+        """codec "CVSD", "mSBC" or "LC3-SWB" -> (socket, set-up ms, MTU). Wide band codecs use transparent air coding."""
+        sco = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_SCO)
+        try:
+            if codec != "CVSD":
+                sco.setsockopt(bc.SOL_BLUETOOTH, bc.BT_VOICE, struct.pack("H", bc.BT_VOICE_TRANSPARENT))
+            sco.bind(self.local.encode())
+            sco.settimeout(timeout)
+            t = time.time()
+            sco.connect(self.addr.encode())
+            ms = round((time.time() - t) * 1000)
+        except OSError:
+            sco.close()
+            raise
+        try:
+            mtu = struct.unpack("H", sco.getsockopt(17, 1, 2))[0] or 48
+        except OSError:
+            mtu = 48
+        return sco, ms, mtu
+
+    def sco_info(self, t0):
+        self.pump(0.3)
+        recs = [r for r in self.watch.records if r["t"] >= t0 - 0.05]
+        req = [r for r in recs if "cmd" in r]
+        done = [r for r in recs if r.get("event") == "complete"]
+        return {"requested": req[-1] if req else None, "result": done[-1] if done else None, "error": self.watch.error}
+
+    def sco_released(self, t1):
+        if self.watch.error:
+            return True                      # no HCI events to look at: the socket close is all we know
+        self.pump(0.5)
+        done = [r for r in self.watch.records if r.get("event") == "complete" and r["status"] == 0]
+        h = done[-1]["handle"] if done else None
+        return any(r.get("event") == "disconnect" and r["t"] >= t1 - 0.05 and (h is None or r["handle"] == h)
+                   for r in self.watch.records)
+
+    def sco_close(self, sco):
+        try:
+            sco.close()
+        except OSError:
+            pass
+
+    def sco_exchange(self, sco, codec, seconds, service=None):
+        """Send the test tone for `seconds` (none for LC3-SWB) and read what the HF sends back."""
+        import hfp_audio
+        rate = hfp_audio.BYTES_PER_S.get(codec, 8000)
+        stream = None
+        if codec in ("CVSD", "mSBC"):
+            try:
+                stream = bc.hfp_stream_bytes(codec, 10)
+            except RuntimeError as e:
+                bc.say("!", str(e))
+        chunk = hfp_audio.H2_FRAME if codec != "CVSD" else 48
+        period = chunk / float(rate)
+        meter = hfp_audio.RmsMeter()
+        rx_buf = bytearray()
+        tx = rx = pos = 0
+        first = last = None
+        gaps = []                                # pauses between received packets once audio flows (seconds)
+        pk = {"total": 0, "empty": 0}            # packets received; empty = all zero bytes (no audio in it)
+        pst = None                               # the radio's own status of each received packet, where it reports it
+        flowing = False
+        try:
+            sco.setsockopt(SOL_BLUETOOTH, BT_PKT_STATUS, 1)
+            pst = {"ok": 0, "possibly_invalid": 0, "no_data": 0, "partially_lost": 0}
+        except OSError:
+            pass
+        sco.setblocking(False)
+        t0 = nxt = time.time()
+        while time.time() - t0 < seconds and not bc.STOP.is_set():
+            now = time.time()
+            if stream and now >= nxt:
+                try:
+                    tx += sco.send((stream + stream)[pos:pos + chunk])
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    break
+                pos = (pos + chunk) % len(stream)
+                nxt += period
+            try:
+                if pst is not None:
+                    got, anc, _fl, _ad = sco.recvmsg(1024, 64)
+                    for lvl, typ, dat in anc:
+                        if lvl == SOL_BLUETOOTH and typ == BT_SCM_PKT_STATUS and dat:
+                            flag = dat[0] & 3
+                            if flag == 0 and any(got):
+                                flowing = True        # counted from the first good packet with audio: the HF's start-up is not loss
+                            if flowing:
+                                pst[("ok", "possibly_invalid", "no_data", "partially_lost")[flag]] += 1
+                else:
+                    got = sco.recv(1024)
+                rx += len(got)
+                tr = time.time()
+                if got:
+                    pk["total"] += 1
+                    pk["empty"] += not any(got)
+                    if last is not None:
+                        gaps.append(tr - last)
+                    else:
+                        first = tr
+                    last = tr
+                if codec == "CVSD":
+                    if 0 < len(got) <= 96 and len(got) % 2 == 0 and len(got) != chunk:
+                        chunk, period = len(got), len(got) / float(rate)
+                    meter.add(got)
+                elif len(rx_buf) < 1 << 20:
+                    rx_buf += got
+            except BlockingIOError:
+                pass
+            except OSError:
+                break
+            if service:
+                try:
+                    service()
+                except Exception:              # the procedure notices a lost control link itself
+                    pass
+            time.sleep(0.0005)
+        out = {"tx_bytes": tx, "rx_bytes": rx, "tx_pct": round(100.0 * tx / (rate * seconds), 1) if stream else None,
+               "seconds": seconds, "packets": pk,
+               "packet_status": pst if pst and sum(pst.values()) else None}
+        out.update(hfp_audio.gap_stats(gaps, first - t0 if first is not None else None))
+        if codec == "CVSD":
+            out["rms_dbfs"] = meter.dbfs()
+        elif codec == "mSBC":
+            out["msbc_frames_ok"], out["msbc_junk"] = hfp_audio.parse_h2(bytes(rx_buf))
+            out["msbc"] = hfp_audio.h2_stats(bytes(rx_buf))
+        return out
+
+
+# ------------------------------------------------------------------------------------------------ HFP job
+def job_hfp_conformance(a, bz):
+    """HFP profile validation (hfp_conf.py): same flow, operator prompts and report as the AVRCP run."""
+    import hfp_conf as hf
+    addr = bc.norm_addr(a.addr)
+    procs = [p.strip() for p in a.procedures.split(",") if p.strip()] if a.procedures else None
+    bad = sorted(set(procs or []) - set(hf.ORDER))
+    if bad:
+        bc.die("unknown procedure(s): %s (valid: %s)" % (", ".join(bad), ", ".join(hf.ORDER)))
+    declared = {}
+    for it in a.declare or []:
+        k, _, v = it.partition("=")
+        if k not in ("dut_can_connect", "dut_can_disconnect") or v.lower() not in ("yes", "no", "true", "false"):
+            bc.die("--declare expects dut_can_connect or dut_can_disconnect = yes|no")
+        declared[k] = v.lower() in ("yes", "true")
+    bc.ensure_powered(bz)
+    bc.ensure_device(bz, addr, a.scan)
+    if not bz.get(bz.dev_path(addr), bc.IF_DEVICE, "Paired"):
+        bc.die("%s is not paired on hci%d - pair it first" % (addr, bz.hci))
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    t_start = time.time()
+    st = HfpStation(bz, addr, use_trace=not a.no_trace)
+    if st.trace_error:
+        bc.say("!", st.trace_error)
+    if st.watch.error:
+        bc.say("!", "voice link parameters will not be shown: %s" % st.watch.error)
+    ask = None
+    if a.operator == "gui":
+        ask = stdin_asker(st, interactive=False)
+    elif a.operator == "tty":
+        ask = stdin_asker(st, interactive=sys.stdin.isatty())
+    op = cr.Operator(ask, emit=bc.emit)
+    bc.say("*", "HFP validation on %s via hci%d: %s; operator: %s" % (
+        addr, bz.hci, ", ".join(procs) if procs else "all procedures", a.operator))
+    try:
+        result = hf.run(st, op, procs, declared, say=bc.say, emit=bc.emit)
+    finally:
+        st.close()
+    t_end = time.time()
+    meta = {"stamp": stamp, "addr": addr, "hci": bz.hci, "host": socket.gethostname(), "kernel": os.uname().release,
+            "started": datetime.datetime.fromtimestamp(t_start, datetime.timezone.utc).isoformat(timespec="seconds"),
+            "finished": datetime.datetime.fromtimestamp(t_end, datetime.timezone.utc).isoformat(timespec="seconds"),
+            "duration_s": round(t_end - t_start, 1), "operator": a.operator, "procedures_selected": procs,
+            "ts_documents": conf_ts_import.load_meta(),
+            "trace": {"notes": ([st.trace_error] if st.trace_error else [])
+                      + (st.recorder.integrity()["notes"] if st.recorder else [])}}
+    report = conf_report.build(result, meta, "hfp")
+    try:
+        folder, summary = conf_report.save(report, bc.LOG_DIR, st.recorder)
+        bc.say("*", "report: %s" % os.path.join(folder, "report.html"))
+    except OSError as e:
+        bc.say("!", "could not save the report (%s)" % e)
+        summary = {"test": "hfp-conformance", "addr": addr, "pass": False, "fail_reasons": ["report not saved: %s" % e]}
+    summary["verdicts"] = report["counts"]["testcases"]
+    bc.emit(m="summary", **summary)
+    c = report["counts"]["testcases"]
+    bc.say("+" if summary.get("pass") else "x", "RESULT: %s" % ", ".join("%s %d" % (k, v) for k, v in sorted(c.items())))
+    return 0 if summary.get("pass") else 2
+
+
+def add_hfp_parser(sub_fn):
+    import hfp_conf as hf
+    q = sub_fn("hfp-conformance", "HFP profile validation (BluForge as Audio Gateway; procedures linked to SIG HFP test cases)")
+    q.add_argument("--procedures", default="", help="comma list (default: all): " + ", ".join(hf.ORDER))
+    q.add_argument("--operator", choices=["none", "tty", "gui"], default="none",
+                   help="who answers prompts for the assisted procedures")
+    q.add_argument("--declare", action="append", default=[], metavar="KEY=yes|no",
+                   help="DUT profile facts: dut_can_connect, dut_can_disconnect")
+    q.add_argument("--no-trace", action="store_true", help="do not record the HCI trace")
     q.add_argument("--scan", type=int, default=20)
     return q

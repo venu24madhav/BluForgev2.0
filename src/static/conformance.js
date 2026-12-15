@@ -1,5 +1,5 @@
 /* Conformance panels on the Classic tab: A2DP Sink / AVDTP (prefix "cf", job c_conformance) and AVRCP profile
-   validation (prefix "av", job c_avrcp_conformance). Vanilla JS, no libraries. One panel: starts its job, shows each
+   validation (prefix "av", job c_avrcp_conformance) and HFP profile validation (prefix "hf", job c_hfp_conformance). Vanilla JS, no libraries. One panel: starts its job, shows each
    procedure's verdict as it finishes, puts operator prompts on screen and sends the answers back
    (/api/conformance/answer), and links the HTML report when the run ends.
    Live data arrives through app.js's SSE stream (window.BF.hooks). All text from the server is set with
@@ -31,11 +31,11 @@
   function badge(v) { return el("span", "cf-v " + (VCLASS[v] || ""), v); }
 
   function reportUrl(rel, file) {
-    // summary.report = "conformance/<stamp>_<ADDR>[_avrcp]/report.html" (relative to the logs folder)
+    // summary.report = "conformance/<stamp>_<ADDR>[_avrcp|_hfp]/report.html" (relative to the logs folder)
     const parts = String(rel).split("/");
     return "/api/conformance/run/" + encodeURIComponent(parts[1]) + "/" + (file || "report.html");
   }
-  function hasPdf(rel) { return /_avrcp\//.test(String(rel)); }   // AVRCP runs also write report.pdf
+  function hasPdf(rel) { return /_(avrcp|hfp)\//.test(String(rel)); }   // AVRCP and HFP runs also write report.pdf
   window.BFConformance = { reportUrl: reportUrl, hasPdf: hasPdf };
 
   // cfg: prefix (element ids), tool (job kind), test (summary.test), catalogUrl, what (wording)
@@ -236,6 +236,8 @@
 
   panel({ prefix: "cf", tool: "c_conformance", test: "conformance", catalogUrl: "/api/conformance/catalog",
           what: "A2DP Sink conformance" });
+  panel({ prefix: "hf", tool: "c_hfp_conformance", test: "hfp-conformance", catalogUrl: "/api/hfp-conformance/catalog",
+          what: "HFP validation" });
   panel({ prefix: "av", tool: "c_avrcp_conformance", test: "avrcp-conformance", catalogUrl: "/api/avrcp-conformance/catalog",
           what: "AVRCP validation" });
 })();

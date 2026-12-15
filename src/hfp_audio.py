@@ -61,6 +61,44 @@ def parse_h2(data):
     return good, junk
 
 
+def h2_stats(data):
+    """Frame-level quality of a received H2 + mSBC stream (the microphone side of an HD voice call).
+    Before the first good frame the HF may send silence or padding; that lead-in is counted apart and not as errors.
+    Returns frames_ok, frames_lost (H2 sequence gaps: the 2-bit sequence detects up to 3 missing frames in a row),
+    frames_bad (an H2 header without the mSBC sync word: a corrupted frame), lead_in_bytes and stray_bytes."""
+    out = {"frames_ok": 0, "frames_lost": 0, "frames_bad": 0, "lead_in_bytes": 0, "stray_bytes": 0}
+    i, n, prev = 0, len(data), None
+    while i + H2_FRAME <= n:
+        if data[i] == 0x01 and data[i + 1] in H2_SEQ:
+            seq = H2_SEQ.index(data[i + 1])
+            if data[i + 2] == MSBC_SYNC:
+                out["frames_ok"] += 1
+            elif prev is not None:
+                out["frames_bad"] += 1
+            if prev is not None:
+                out["frames_lost"] += (seq - prev - 1) % 4
+            if data[i + 2] == MSBC_SYNC or prev is not None:
+                prev = seq
+                i += H2_FRAME
+                continue
+        out["lead_in_bytes" if prev is None else "stray_bytes"] += 1
+        i += 1
+    total = out["frames_ok"] + out["frames_lost"] + out["frames_bad"]
+    out["frame_error_pct"] = round(100.0 * (out["frames_lost"] + out["frames_bad"]) / total, 2) if total else None
+    return out
+
+
+DROPOUT_S = 0.020       # a pause in the received audio longer than this is counted as a dropout (an audible gap)
+
+
+def gap_stats(gaps, first_s):
+    """Continuity of the microphone audio received from the HF: the first packet's delay, the longest pause between two
+    packets, and how many pauses were longer than DROPOUT_S (measured at the tester's socket)."""
+    return {"first_rx_ms": round(1000 * first_s) if first_s is not None else None,
+            "max_gap_ms": round(1000 * max(gaps), 1) if gaps else None,
+            "dropouts": sum(1 for g in gaps if g > DROPOUT_S) if gaps else None}
+
+
 def rms_dbfs(pcm):
     """RMS level of 16-bit PCM in dBFS (None for no audio; -inf for pure digital silence is reported as -120)."""
     n = len(pcm) // 2
