@@ -480,6 +480,13 @@ class Kpis(unittest.TestCase):
         self.assertEqual(k[("HD voice (mSBC)", "Call audio link set-up time")]["verdict"], hf.BELOW)
         self.assertEqual(k[("HD voice (mSBC)", "Microphone audio dropouts (pauses over 20 ms)")]["verdict"], hf.BELOW)
         self.assertEqual(k[("HD voice (mSBC)", "HD voice frames lost or corrupted")]["verdict"], hf.BELOW)
+        # where the radio reports each packet's status, that figure is used instead of the frame analysis
+        r["evidence"]["audio"]["packet_status"] = {"ok": 990, "possibly_invalid": 6, "no_data": 0, "partially_lost": 4}
+        k = {(x["area"], x["kpi"]): x for x in hf.kpis(res["procedures"], res["profile"])}
+        pk = k[("HD voice (mSBC)", "Voice packets damaged or lost on the radio link (reported by the radio)")]
+        self.assertEqual(pk["verdict"], cr.PASS)
+        self.assertIn("1.0 % (10 of 1000: 6 possibly invalid, 4 partially lost)", pk["measured"])
+        self.assertNotIn(("HD voice (mSBC)", "HD voice frames lost or corrupted"), k)
         self.assertNotIn(cr.FAIL, {x["verdict"] for x in k.values()})
 
     def test_unexpected_drop_counted(self):

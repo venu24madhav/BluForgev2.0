@@ -463,6 +463,11 @@ PROFILE_XML = """<node><interface name='org.bluez.Profile1'>
 AG_SDP_FEATURES = 0x0121
 
 
+SOL_BLUETOOTH = 274
+BT_PKT_STATUS = 16            # setsockopt: deliver the controller's packet status flag with each received SCO packet
+BT_SCM_PKT_STATUS = 0x03      # its control message type
+
+
 class HfpStation(Station):
     """The tester for hfp_conf.py: BluForge's own RFCOMM channel to the DUT (it is the Audio Gateway), the kernel's SCO
     socket for the voice link, and the SCO watcher for the link parameters. The HCI trace runs as for AVRCP."""
@@ -614,6 +619,14 @@ class HfpStation(Station):
         tx = rx = pos = 0
         first = last = None
         gaps = []                                # pauses between received packets once audio flows (seconds)
+        pk = {"total": 0, "empty": 0}            # packets received; empty = all zero bytes (no audio in it)
+        pst = None                               # the radio's own status of each received packet, where it reports it
+        flowing = False
+        try:
+            sco.setsockopt(SOL_BLUETOOTH, BT_PKT_STATUS, 1)
+            pst = {"ok": 0, "possibly_invalid": 0, "no_data": 0, "partially_lost": 0}
+        except OSError:
+            pass
         sco.setblocking(False)
         t0 = nxt = time.time()
         while time.time() - t0 < seconds and not bc.STOP.is_set():
@@ -628,10 +641,22 @@ class HfpStation(Station):
                 pos = (pos + chunk) % len(stream)
                 nxt += period
             try:
-                got = sco.recv(1024)
+                if pst is not None:
+                    got, anc, _fl, _ad = sco.recvmsg(1024, 64)
+                    for lvl, typ, dat in anc:
+                        if lvl == SOL_BLUETOOTH and typ == BT_SCM_PKT_STATUS and dat:
+                            flag = dat[0] & 3
+                            if flag == 0 and any(got):
+                                flowing = True        # counted from the first good packet with audio: the HF's start-up is not loss
+                            if flowing:
+                                pst[("ok", "possibly_invalid", "no_data", "partially_lost")[flag]] += 1
+                else:
+                    got = sco.recv(1024)
                 rx += len(got)
                 tr = time.time()
                 if got:
+                    pk["total"] += 1
+                    pk["empty"] += not any(got)
                     if last is not None:
                         gaps.append(tr - last)
                     else:
@@ -654,7 +679,8 @@ class HfpStation(Station):
                     pass
             time.sleep(0.0005)
         out = {"tx_bytes": tx, "rx_bytes": rx, "tx_pct": round(100.0 * tx / (rate * seconds), 1) if stream else None,
-               "seconds": seconds}
+               "seconds": seconds, "packets": pk,
+               "packet_status": pst if pst and sum(pst.values()) else None}
         out.update(hfp_audio.gap_stats(gaps, first - t0 if first is not None else None))
         if codec == "CVSD":
             out["rms_dbfs"] = meter.dbfs()

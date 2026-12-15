@@ -1088,7 +1088,7 @@ KPI_SLC_MS = 1000            # Hands-Free connection ready (RFCOMM + service lev
 KPI_BCS_MS = 1000            # codec agreed (+BCS -> AT+BCS)
 KPI_SCO_MS = 500             # call audio link up
 KPI_DROPOUT_MS = 20          # a pause in the microphone audio longer than this is a dropout (an audible gap)
-KPI_MSBC_ERR_PCT = 1.0       # HD voice frames lost or corrupted
+KPI_PKT_ERR_PCT = 1.0        # voice packets damaged or lost (common voice-quality target for packet loss)
 INDUSTRY = "industry target (HFP sets no number)"
 BELOW = "BELOW TARGET"
 NOT_CHECKED = "NOT CHECKED"
@@ -1185,14 +1185,23 @@ def kpis(results, profile):
             r(name, "Microphone audio dropouts (pauses over %d ms)" % KPI_DROPOUT_MS,
               "%d in %s s (longest pause %s ms)" % (a["dropouts"], a.get("seconds", AUDIO_S), a.get("max_gap_ms")),
               "0", INDUSTRY, "industry", PASS if a["dropouts"] == 0 else BELOW)
-        if codec == 2:
-            m = a.get("msbc") or {}
-            if m.get("frame_error_pct") is not None:
-                good = m["frame_error_pct"] <= KPI_MSBC_ERR_PCT
-                r(name, "HD voice frames lost or corrupted", "%s %% (%d lost, %d corrupted of %d)" % (
-                    m["frame_error_pct"], m["frames_lost"], m["frames_bad"],
-                    m["frames_ok"] + m["frames_lost"] + m["frames_bad"]),
-                  "\u2264 %s %%" % KPI_MSBC_ERR_PCT, INDUSTRY, "industry", PASS if good else BELOW)
+        ps = a.get("packet_status")
+        m = a.get("msbc") or {}
+        if ps:
+            bad = sum(ps.values()) - ps["ok"]
+            tot = sum(ps.values())
+            pct = round(100.0 * bad / tot, 2)
+            parts = ", ".join("%d %s" % (ps[k], k.replace("_", " ")) for k in ("possibly_invalid", "partially_lost", "no_data")
+                              if ps[k])
+            r(name, "Voice packets damaged or lost on the radio link (reported by the radio)",
+              "%s %% (%d of %d%s)" % (pct, bad, tot, ": " + parts if parts else ""), "\u2264 %s %%" % KPI_PKT_ERR_PCT,
+              INDUSTRY, "industry", PASS if pct <= KPI_PKT_ERR_PCT else BELOW)
+        elif codec == 2 and m.get("frame_error_pct") is not None:
+            good = m["frame_error_pct"] <= KPI_PKT_ERR_PCT
+            r(name, "HD voice frames lost or corrupted", "%s %% (%d lost, %d corrupted of %d)" % (
+                m["frame_error_pct"], m["frames_lost"], m["frames_bad"],
+                m["frames_ok"] + m["frames_lost"] + m["frames_bad"]),
+              "\u2264 %s %%" % KPI_PKT_ERR_PCT, INDUSTRY, "industry", PASS if good else BELOW)
     sk = skipped("audio_lc3swb")
     r("Super wide band voice (LC3-SWB)", "Call audio",
       "not supported by the device" if sk == NA else ("not measured (%s)" % why("audio_lc3swb") if sk else
