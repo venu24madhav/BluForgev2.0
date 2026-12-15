@@ -301,6 +301,9 @@ class GoodHeadsetUnattended(unittest.TestCase):
         for tid in ("HFP/HF/SLC/BV-04-C", "HFP/HF/SGSIT/ATTR/BV-06-C", "HFP/HF/ACC/BV-06-C", "HFP/HF/SWB/BV-01-C"):
             self.assertEqual(tc(self.res, tid)["verdict"], cr.NA, tc(self.res, tid))
         self.assertEqual(tc(self.res, "HFP/HF/ICA/BV-04-C")["verdict"], cr.NOT_RUN)
+        # the volume button needs a person: NOT RUN, never INCONCLUSIVE, when nobody is there
+        self.assertEqual(tc(self.res, "HFP/HF/RSV/BV-01-C")["verdict"], cr.NOT_RUN)
+        self.assertNotIn(cr.INCONC, {r["verdict"] for r in self.res["testcases"]})
 
     def test_profile(self):
         prof = self.res["profile"]
