@@ -612,6 +612,8 @@ class HfpStation(Station):
         meter = hfp_audio.RmsMeter()
         rx_buf = bytearray()
         tx = rx = pos = 0
+        first = last = None
+        gaps = []                                # pauses between received packets once audio flows (seconds)
         sco.setblocking(False)
         t0 = nxt = time.time()
         while time.time() - t0 < seconds and not bc.STOP.is_set():
@@ -628,6 +630,13 @@ class HfpStation(Station):
             try:
                 got = sco.recv(1024)
                 rx += len(got)
+                tr = time.time()
+                if got:
+                    if last is not None:
+                        gaps.append(tr - last)
+                    else:
+                        first = tr
+                    last = tr
                 if codec == "CVSD":
                     if 0 < len(got) <= 96 and len(got) % 2 == 0 and len(got) != chunk:
                         chunk, period = len(got), len(got) / float(rate)
@@ -644,11 +653,14 @@ class HfpStation(Station):
                 except Exception:              # the procedure notices a lost control link itself
                     pass
             time.sleep(0.0005)
-        out = {"tx_bytes": tx, "rx_bytes": rx, "tx_pct": round(100.0 * tx / (rate * seconds), 1) if stream else None}
+        out = {"tx_bytes": tx, "rx_bytes": rx, "tx_pct": round(100.0 * tx / (rate * seconds), 1) if stream else None,
+               "seconds": seconds}
+        out.update(hfp_audio.gap_stats(gaps, first - t0 if first is not None else None))
         if codec == "CVSD":
             out["rms_dbfs"] = meter.dbfs()
         elif codec == "mSBC":
             out["msbc_frames_ok"], out["msbc_junk"] = hfp_audio.parse_h2(bytes(rx_buf))
+            out["msbc"] = hfp_audio.h2_stats(bytes(rx_buf))
         return out
 
 

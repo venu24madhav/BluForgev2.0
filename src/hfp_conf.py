@@ -488,6 +488,8 @@ class Ctx(cr.Ctx):
         self.ag = None
         self.all_rx = []              # every command of every AG of the run
         self.slc_opened_t = None
+        self.cur = None               # the procedure running now
+        self.drops = []               # procedures in which the HF closed the Hands-Free connection unexpectedly
 
     def _new_ag(self, link):
         ag = hfp_ag.AudioGateway(link, features=hfp_ag.VALIDATION_FEATURES, clock=self.st.now,
@@ -512,8 +514,13 @@ class Ctx(cr.Ctx):
             self.ag.pump(0.05)
             return True
         except hfp_ag.HfpError:
-            self.drop_ag()
+            self.lost()
             return False
+
+    def lost(self):
+        """The HF closed the connection while a procedure needed it."""
+        self.drops.append(self.cur)
+        self.drop_ag()
 
     def serve(self, seconds):
         """Answer the HF for `seconds`. Returns False if the channel closed."""
@@ -523,7 +530,7 @@ class Ctx(cr.Ctx):
                 self.ag.pump(0.1)
                 self.ag.keep_ringing()
             except hfp_ag.HfpError:
-                self.drop_ag()
+                self.lost()
                 return False
         return True
 
@@ -644,16 +651,19 @@ def p_audio(ctx, proc):
             raise Skip(NA, "the HF does not list %s in AT+BAC" % name)
     checks, notes = [], []
     tag_acc, tag_link, tag_rel = ("tester", "ACC:%d" % codec), ("tester", "LINK:%d" % codec), ("tester", "RELEASE:%d" % codec)
+    ev = {}
     if neg:
         t0 = ctx.st.now()
         r = ag.codec_connection(codec, BCS_WAIT_S)
         ms = round(1000 * (ctx.st.now() - t0))
+        if r == "ok":
+            ev["bcs_ms"] = ms
         chk(checks, "HF confirms the codec with AT+BCS=%d (%s)" % (codec, S_CODEC), r == "ok",
             {"ok": "%d ms (no time limit in the specification; BluForge waits %d s)" % (ms, BCS_WAIT_S),
              "mismatch": "the HF answered another codec ID", "bac": "the HF sent AT+BAC instead (codec list changed)",
              "timeout": "no AT+BCS within %d s" % BCS_WAIT_S}.get(r, r), tag_acc)
         if r != "ok":
-            return checks, notes, {}
+            return checks, notes, ev
     else:
         notes.append("no codec negotiation: CVSD without +BCS")
     t0 = ctx.st.now()
@@ -661,11 +671,16 @@ def p_audio(ctx, proc):
         sco, ms, mtu = ctx.st.sco_open(name, 10)
     except OSError as e:
         chk(checks, "Voice link set up by the phone (%s)" % S_AUDIO, False, "refused: %s" % e, tag_link)
-        return checks, notes, {}
+        return checks, notes, ev
+    ev["sco_ms"] = ms
     chk(checks, "Voice link set up by the phone (%s)" % S_AUDIO, True,
         "%d ms (no time limit in the specification)" % ms, tag_link)
     try:
         info = ctx.st.sco_info(t0)
+        res = (info or {}).get("result") or {}
+        ev["link"] = {k: res.get(k) for k in ("link_type", "air_mode", "tx_interval_slots", "retrans_window_slots",
+                                             "rx_packet_len", "tx_packet_len")} if res else None
+        ev["settings"] = ((info or {}).get("requested") or {}).get("settings")
         n = _sco_link_checks(checks, codec, info, tag_link)
         if codec != 1:
             st = ((info or {}).get("requested") or {}).get("settings")
@@ -676,6 +691,7 @@ def p_audio(ctx, proc):
         if n:
             notes.append(n)
         audio = ctx.st.sco_exchange(sco, name, AUDIO_S, service=lambda: ag.pump(0.001))
+        ev["audio"] = audio
         if codec != 3:
             chk(checks, "Tester's audio sent on the link (%s)" % S_AUDIO, (audio.get("tx_pct") or 0) >= 90,
                 "%s%% of %d s" % (audio.get("tx_pct"), AUDIO_S), tag_link)
@@ -707,7 +723,7 @@ def p_audio(ctx, proc):
     chk(checks, "Voice link released by the tester; the service level connection stays up (%s)" % S_AUDIO_REL,
         bool(rel) and alive, ("link closed" if rel else "no disconnection seen") + ("; SLC up" if alive else "; SLC lost"),
         tag_rel)
-    return checks, notes, {"audio": audio}
+    return checks, notes, ev
 
 
 def p_volume(ctx):
@@ -1064,6 +1080,160 @@ PROCS = {"sdp_record": p_sdp_record, "slc_tester": p_slc_tester,
 assert set(PROCS) == set(PROCEDURES)
 
 
+# ======================================================================================================== KPIs
+# What a customer reads first: a few measurable key figures, each with a target. A target is a rule of HFP v1.10 where the
+# specification states one (the section is named); where it sets no number the target is an industry figure that BluForge
+# applies, and the report says so plainly - it is never presented as a spec rule.
+KPI_SLC_MS = 1000            # Hands-Free connection ready (RFCOMM + service level connection)
+KPI_BCS_MS = 1000            # codec agreed (+BCS -> AT+BCS)
+KPI_SCO_MS = 500             # call audio link up
+KPI_DROPOUT_MS = 20          # a pause in the microphone audio longer than this is a dropout (an audible gap)
+KPI_MSBC_ERR_PCT = 1.0       # HD voice frames lost or corrupted
+INDUSTRY = "industry target (HFP sets no number)"
+BELOW = "BELOW TARGET"
+NOT_CHECKED = "NOT CHECKED"
+
+
+def _slots_ms(n):
+    return "%.2f ms" % (0.625 * n) if isinstance(n, int) else "?"
+
+
+def kpis(results, profile):
+    """The KPI table of the report, from the evidence the procedures recorded. Returns a list of rows:
+    area, kpi, measured, target, source, basis ("spec" or "industry"), verdict (PASS, FAIL, BELOW TARGET, NOT CHECKED,
+    NOT APPLICABLE)."""
+    rows = []
+
+    def r(area, kpi, measured, target, source, basis, verdict):
+        rows.append({"area": area, "kpi": kpi, "measured": measured, "target": target, "source": source, "basis": basis,
+                     "verdict": verdict})
+
+    def res(p):
+        return results.get(p) or {"verdict": NOT_RUN, "checks": [], "reason": "not run"}
+
+    def ev(p):
+        return res(p).get("evidence") or {}
+
+    def why(p):
+        x = res(p)
+        return x.get("reason") or "not run"
+
+    def skipped(p):
+        v = res(p)["verdict"]
+        return {NA: NA, NOT_RUN: NOT_CHECKED, ERROR: NOT_CHECKED}.get(v)
+
+    def num(area, kpi, value, limit, unit, src, basis, p, fmt="%s"):
+        if value is None:
+            r(area, kpi, "not measured (%s)" % why(p) if skipped(p) else "not measured", "%s %s %s" % ("\u2264", limit, unit),
+              src, basis, skipped(p) or NOT_CHECKED)
+            return
+        good = value <= limit
+        r(area, kpi, (fmt % value) + " " + unit, "\u2264 %s %s" % (limit, unit), src, basis,
+          PASS if good else (FAIL if basis == "spec" else BELOW))
+
+    # --- connection
+    slc = ev("slc_tester").get("slc_ms")
+    rf = profile.get("rfcomm_ms")
+    total = (slc + rf) if isinstance(slc, (int, float)) and isinstance(rf, (int, float)) else None
+    if res("slc_tester")["verdict"] == FAIL:
+        r("Connection", "Hands-Free connection set-up", "not completed", "completes", S_SLC, "spec", FAIL)
+    else:
+        num("Connection", "Hands-Free connection ready (link + set-up commands)", total, KPI_SLC_MS, "ms", INDUSTRY,
+            "industry", "slc_tester")
+    drops = profile.get("link_drops") or []
+    ran = [p for p in results if results[p]["verdict"] not in (NOT_RUN, NA)]
+    r("Connection", "Unexpected disconnections during the test", "%d" % len(drops) + (
+        " (in: %s)" % ", ".join(PROCEDURES[d]["title"] for d in drops if d in PROCEDURES) if drops else ""),
+      "0", INDUSTRY, "industry", (PASS if not drops else BELOW) if ran else NOT_CHECKED)
+
+    # --- call audio, per codec
+    for p, codec in (("audio_cvsd", 1), ("audio_msbc", 2)):
+        name = {1: "Normal voice (CVSD)", 2: "HD voice (mSBC)"}[codec]
+        e = ev(p)
+        sk = skipped(p)
+        if sk:
+            r(name, "Call audio", "not measured (%s)" % why(p), "works", S_AUDIO, "spec", sk)
+            continue
+        if codec == 2:
+            agreed = next((c for c in res(p)["checks"] if "AT+BCS" in c["name"]), None)
+            r(name, "HD voice agreed for the call (codec negotiation)",
+              "yes (AT+BCS=2)" if agreed and agreed["ok"] else ("no: %s" % agreed["detail"] if agreed else "not measured"),
+              "agreed", S_CODEC, "spec", PASS if agreed and agreed["ok"] else FAIL)
+        if "bcs_ms" in e or codec == 2:
+            num(name, "Codec agreement time", e.get("bcs_ms"), KPI_BCS_MS, "ms", INDUSTRY, "industry", p)
+        num(name, "Call audio link set-up time", e.get("sco_ms"), KPI_SCO_MS, "ms", INDUSTRY, "industry", p)
+        link = e.get("link")
+        lc = [c for c in res(p)["checks"] if c["name"].startswith(("Air coding", "mSBC uses an eSCO"))]
+        if link:
+            meas = "%s, %s air coding, %s interval, %s retransmission window" % (
+                link.get("link_type"), link.get("air_mode"), _slots_ms(link.get("tx_interval_slots")),
+                _slots_ms(link.get("retrans_window_slots")))
+            if e.get("settings"):
+                meas += " (settings %s)" % e["settings"]
+            tgt = "eSCO, transparent air coding (T1 or T2 settings)" if codec == 2 else "CVSD air coding (S1-S4 or D0-D1)"
+            r(name, "Audio link type and settings", meas, tgt, S_SYNC, "spec",
+              PASS if lc and all(c["ok"] for c in lc) else FAIL if lc else NOT_CHECKED)
+        else:
+            r(name, "Audio link type and settings", "not measured (no HCI events seen)", "-", S_SYNC,
+              "spec", NOT_CHECKED)
+        a = e.get("audio") or {}
+        mic = next((c for c in res(p)["checks"] if c["name"].startswith("Microphone audio")), None)
+        r(name, "Microphone audio reaches the phone", "yes" if mic and mic["ok"] else "no" if mic else "not measured",
+          "yes (two-way audio)", S_AUDIO, "spec",
+          PASS if mic and mic["ok"] else FAIL if mic and mic["ok"] is False else NOT_CHECKED)
+        if a.get("dropouts") is not None:
+            r(name, "Microphone audio dropouts (pauses over %d ms)" % KPI_DROPOUT_MS,
+              "%d in %s s (longest pause %s ms)" % (a["dropouts"], a.get("seconds", AUDIO_S), a.get("max_gap_ms")),
+              "0", INDUSTRY, "industry", PASS if a["dropouts"] == 0 else BELOW)
+        if codec == 2:
+            m = a.get("msbc") or {}
+            if m.get("frame_error_pct") is not None:
+                good = m["frame_error_pct"] <= KPI_MSBC_ERR_PCT
+                r(name, "HD voice frames lost or corrupted", "%s %% (%d lost, %d corrupted of %d)" % (
+                    m["frame_error_pct"], m["frames_lost"], m["frames_bad"],
+                    m["frames_ok"] + m["frames_lost"] + m["frames_bad"]),
+                  "\u2264 %s %%" % KPI_MSBC_ERR_PCT, INDUSTRY, "industry", PASS if good else BELOW)
+    sk = skipped("audio_lc3swb")
+    r("Super wide band voice (LC3-SWB)", "Call audio",
+      "not supported by the device" if sk == NA else ("not measured (%s)" % why("audio_lc3swb") if sk else
+                                                      res("audio_lc3swb")["verdict"]),
+      "works when the device supports it", S_CODEC, "spec",
+      sk or res("audio_lc3swb")["verdict"])
+
+    # --- calls, volume, commands
+    def proc_row(area, kpi, p, measured_ok, target, sections):
+        v = res(p)["verdict"]
+        sk = skipped(p)
+        if sk:
+            r(area, kpi, ("does not apply (%s)" if sk == NA else "not measured (%s)") % why(p), target,
+              sections if sections.startswith(SPEC) else "%s %s" % (SPEC, sections), "spec", sk)
+            return
+        cs = res(p)["checks"]
+        okn = sum(1 for c in cs if c["ok"])
+        r(area, kpi, measured_ok if v == PASS else "%d of %d steps correct" % (okn, len(cs)), target,
+          sections if sections.startswith(SPEC) else "%s %s" % (SPEC, sections), "spec", v if v in (PASS, FAIL) else NOT_CHECKED)
+
+    n = len(res("call_by_ag")["checks"])
+    proc_row("Calls", "Calls handled on the phone (rejected, answered, ended)", "call_by_ag",
+             "%d of %d handled correctly" % (n, n), "all handled", "sections 4.13.3, 4.14, 4.15")
+    proc_row("Calls", "Incoming call answered and ended on the device", "incoming_answer", "works", "works",
+             "sections 4.13.2, 4.15")
+    proc_row("Calls", "Incoming call rejected on the device", "incoming_reject", "works", "works", S_REJECT)
+    proc_row("Calls", "Last number redial from the device", "outgoing_redial", "works", "works", S_REDIAL)
+    e = ev("volume")
+    proc_row("Volume", "Volume kept in step between phone and device", "volume",
+             "speaker %s, microphone %s reported; phone's settings accepted" % (e.get("speaker_gain"), e.get("mic_gain")),
+             "gains 0-15 reported and accepted", S_VOLUME)
+    proc_row("Phone status", "Network, signal and battery updates accepted", "indicators", "all accepted", "all accepted",
+             "sections 4.4, 4.5, 4.7")
+    proc_row("Reconnection", "Device reconnects to the phone by itself", "slc_dut_connect", "reconnected",
+             "reconnects", S_SLC)
+    cmds = ev("at_syntax").get("commands") or {}
+    proc_row("Commands", "Commands to the phone correctly formatted", "at_syntax",
+             "%d of %d" % (sum(cmds.values()), sum(cmds.values())), "100 %", S_AT)
+    return rows
+
+
 # ======================================================================================================== run
 def run(station, operator, procedures=None, declared=None, say=None, emit=None):
     say = say or (lambda *a: None)
@@ -1081,6 +1251,7 @@ def run(station, operator, procedures=None, declared=None, say=None, emit=None):
     try:
         for p in ORDER:
             title = PROCEDURES[p]["title"]
+            ctx.cur = p
             if p not in selected or station.stopped():
                 why = "not selected" if p not in selected else "run stopped"
                 results[p] = {"procedure": p, "verdict": NOT_RUN, "reason": why, "checks": [], "notes": [], "title": title}
@@ -1102,7 +1273,7 @@ def run(station, operator, procedures=None, declared=None, say=None, emit=None):
             except StationError as e:
                 r = {"procedure": p, "verdict": ERROR, "reason": "tester problem: %s" % e, "checks": [], "notes": []}
             except hfp_ag.HfpError as e:
-                ctx.drop_ag()
+                ctx.lost()
                 r = {"procedure": p, "verdict": FAIL, "reason": "the device closed the connection: %s" % e,
                      "checks": [{"name": "Device keeps the Hands-Free connection", "ok": False, "detail": str(e),
                                  "signal": None}], "notes": []}
@@ -1119,8 +1290,9 @@ def run(station, operator, procedures=None, declared=None, say=None, emit=None):
             emit(m="proc_done", procedure=p, verdict=r["verdict"], reason=r.get("reason"))
     finally:
         ctx.drop_ag()
+    profile["link_drops"] = [d for d in ctx.drops if d not in ("slc_release_tester", "slc_dut_release")]
     return {"profile": profile, "procedures": results, "testcases": testcase_verdicts(results, profile),
-            "prompts": operator.log}
+            "prompts": operator.log, "kpis": kpis(results, profile)}
 
 
 def _tag_matches(check, tag):

@@ -94,6 +94,7 @@ def build(result, meta, suite_name="a2dp"):
         "testcases": tc,
         "prompts": result["prompts"],
         "test_suites": S["catalog"].TEST_SUITES,
+        **({"kpis": result["kpis"]} if "kpis" in result else {}),
     }
 
 
