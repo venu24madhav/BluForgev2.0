@@ -201,6 +201,12 @@ def build(report):
                                            "BluForge applies where the specification sets none, and missing it is not a "
                                            "specification failure." % hf.SPEC}]
 
+    if any(k["verdict"] == hf.BELOW for k in kp):
+        kpi_blocks.append({"type": "para", "text": "A KPI below target can also come from the test set-up (distance, other "
+                                                   "2.4 GHz traffic in the room). Before treating it as a device problem, "
+                                                   "repeat the test with the device about 1 m from the test radio, ideally "
+                                                   "in a shielded box."})
+
     # 4. use cases
     uc = []
     for p, text in USE_CASES:
