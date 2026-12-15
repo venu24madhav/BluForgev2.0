@@ -3235,13 +3235,19 @@ def job_avrcp_conformance(a, bz):
     return conf_station.job_avrcp_conformance(a, bz)
 
 
+def job_hfp_conformance(a, bz):
+    import conf_station
+    return conf_station.job_hfp_conformance(a, bz)
+
+
 def job_a2dp_entry(a, bz):
     """`a2dp` with --runs is the test series (the customer KPIs); without it, one run as before."""
     return job_a2dp_series(a, bz) if getattr(a, "runs", None) else job_a2dp(a, bz)
 
 
 JOBS = {"a2dp": job_a2dp_entry, "load": job_a2dp, "traffic": job_traffic, "avrcp-watch": job_avrcp_watch, "cycle": job_cycle,
-        "hfp": job_hfp, "conformance": job_conformance, "avrcp-conformance": job_avrcp_conformance}
+        "hfp": job_hfp, "conformance": job_conformance, "avrcp-conformance": job_avrcp_conformance,
+        "hfp-conformance": job_hfp_conformance}
 
 
 # ============================================================ CLI
@@ -3405,6 +3411,7 @@ def build_parser():
     import conf_station                       # A2DP Sink / AVDTP conformance runner (conf_*.py)
     conf_station.add_parser(addr_parser)
     conf_station.add_avrcp_parser(addr_parser)              # AVRCP profile validation (avrcp_conf.py)
+    conf_station.add_hfp_parser(addr_parser)                # HFP profile validation (hfp_conf.py)
     return ap
 
 

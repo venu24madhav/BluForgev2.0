@@ -20,6 +20,7 @@ SOL_HCI, HCI_FILTER = 0, 2
 HCI_COMMAND_PKT, HCI_EVENT_PKT = 0x01, 0x04
 OP_SETUP_SYNC, OP_ENH_SETUP_SYNC = 0x0428, 0x043D
 EV_SYNC_COMPLETE, EV_SYNC_CHANGED = 0x2C, 0x2D
+EV_DISCONN_COMPLETE = 0x05
 
 # eSCO Packet_Type bits (HCI Setup Synchronous Connection): bits 0-5 allow HV1..EV5,
 # bits 6-9 are "may NOT be used" for 2-EV3, 3-EV3, 2-EV5, 3-EV5.
@@ -83,6 +84,9 @@ def parse_command(op, p):
 
 
 def parse_event(ev, p):
+    if ev == EV_DISCONN_COMPLETE and len(p) >= 4:
+        status, handle, reason = struct.unpack_from("<BHB", p)
+        return {"event": "disconnect", "status": status, "handle": handle, "reason": reason}
     if ev == EV_SYNC_COMPLETE and len(p) >= 17:
         status, handle = struct.unpack_from("<BH", p)
         addr = ":".join("%02X" % b for b in reversed(p[3:9]))
