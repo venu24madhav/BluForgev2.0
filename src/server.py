@@ -69,6 +69,7 @@ CLASSIC = os.path.join(HERE, "bluforge_classic.py")
 RESULTS_DIR = os.path.join(os.environ.get("BLUFORGE_LOGS") or os.path.join(os.path.dirname(HERE), "logs"), "classic")
 CAPTURE_DIR = os.path.join(os.environ.get("BLUFORGE_LOGS") or os.path.join(os.path.dirname(HERE), "logs"), "captures")
 BLE_KINDS = ("adv", "interfere", "sniff")
+STOP_RESTORE_WAIT_S = 30.0   # after SIGTERM, how long a job may take to hand its radio back (hci_raw.RESTORE_TIMEOUT_S + margin)
 OPERATOR_KINDS = ("c_conformance", "c_avrcp_conformance", "c_hfp_conformance", "c_hfp", "c_avrcp_watch")      # jobs that read operator answers on stdin
 CLASSIC_JOB_KINDS = ("c_a2dp", "c_load", "c_traffic", "c_avrcp_watch", "c_cycle", "c_hfp", "c_conformance",
                      "c_avrcp_conformance", "c_hfp_conformance")
@@ -354,9 +355,12 @@ class Jobs:
             # unconditionally right after sending SIGTERM, with no check that
             # it actually worked -- a wedged job (holding its controller
             # exclusively the whole time) was reported to the operator as
-            # "stopped" while still running. Give SIGTERM a short bounded
-            # window too, and report the real outcome either way.
-            term_deadline = time.time() + 3.0
+            # "stopped" while still running. Give SIGTERM a bounded window
+            # too, and report the real outcome either way. The window covers
+            # the radio's hand-back to BlueZ (hci_raw.RESTORE_TIMEOUT_S): the
+            # job ignores a second signal while it restores the radio, and
+            # that can take over 10 s on some controllers.
+            term_deadline = time.time() + STOP_RESTORE_WAIT_S
             while time.time() < term_deadline:
                 if job.proc.poll() is not None:
                     return True, "stopped"
@@ -366,15 +370,20 @@ class Jobs:
         return True, "stopped"
 
     def stop_all(self):
-        """Stop every job. Returns [(job_id, message)] for the ones that did NOT stop (empty = all stopped)."""
+        """Stop every job. Returns [(job_id, message)] for the ones that did NOT stop (empty = all stopped).
+        The jobs are stopped in parallel: each may take a while to hand its radio back to BlueZ."""
         with self.lock:
-            ids = list(self.jobs.keys())
-        failed = []
-        for jid in ids:
-            ok, msg = self.stop(jid)
-            if not ok:
-                failed.append((jid, msg))
-        return failed
+            ids = [jid for jid, j in self.jobs.items() if j.proc is not None and j.proc.poll() is None]
+        results = {}
+
+        def one(jid):
+            results[jid] = self.stop(jid)
+        threads = [threading.Thread(target=one, args=(jid,), daemon=True) for jid in ids]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return [(jid, msg) for jid, (ok, msg) in results.items() if not ok]
 
     def sniff_snapshot(self):
         """Devices from the most recent sniff job on each radio (running or finished),
