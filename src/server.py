@@ -51,12 +51,14 @@ from urllib.parse import urlparse, parse_qs
 from hci_raw import detect_hci_indices
 import bluforge_report
 import bt_traffic
+import bt_license
 import cluster as clustermod
 from cluster import LOCAL_HEADER
 
 CLUSTER = None         # set in main(): a cluster.Cluster when this server should also show its resources' radios
 import avrcp_conf
 import hfp_conf
+LICENSE = bt_license.LicenseCheck(mode="off")    # replaced in main(); 'off' keeps imports and the tests license-free
 import conf_catalog
 import conf_runner
 import conf_ts_import
@@ -200,6 +202,10 @@ class Jobs:
             self.reserved.discard(dev)
         return True, "hci%d released to the BLE engine" % dev
 
+    def busy_devs(self):
+        with self.lock:
+            return list(self.by_dev.keys())
+
     def dev_lock(self, dev):
         with self.lock:
             return self.dev_locks.setdefault(dev, threading.Lock())
@@ -232,6 +238,7 @@ class Jobs:
     def start(self, kind, dev, argv):
         if dev not in all_hci():
             return False, "hci%d is not a controller present on this unit" % dev, None
+        LICENSE.licensed()          # read the license count now if it is stale, so the check below never waits under the lock
         with self.lock:
             if kind in BLE_KINDS and dev in self.reserved:
                 return False, "hci%d is reserved for Bluetooth Classic - release it on the Classic tab first" % dev, None
@@ -239,6 +246,10 @@ class Jobs:
                 return False, "hci%d is not reserved for Classic - reserve it on the Classic tab first" % dev, None
             if dev in self.by_dev:
                 return False, "hci%d is already running job %s" % (dev, self.by_dev[dev]), None
+            # per-radio Bluetooth license (APortsBT): a radio counts only while a job runs on it (bt_license.py)
+            lic_ok, lic_msg = LICENSE.check_start(dev, self.by_dev.keys())
+            if not lic_ok:
+                return False, lic_msg, None
             job_id = "job%d" % self.next_id
             self.next_id += 1
             job = Job(job_id, kind, dev, argv)
@@ -384,7 +395,8 @@ class Jobs:
         return {"running": running, "finished": finished[-20:],
                 "available_hci": self.available_hci(), "all_hci": all_hci(),
                 "classic_reserved": sorted(self.reserved), "hostname": socket.gethostname(),
-                "bluez": bluez_info(), "health": health_report(), "version": __version__}
+                "bluez": bluez_info(), "health": health_report(), "version": __version__,
+                "license": LICENSE.status(self.busy_devs())}
 
 
 JOBS = Jobs()
@@ -1102,6 +1114,10 @@ def health_report(detail=False):
     checks["radios"] = all_hci()
     if checks["bluez_installed"] and not checks["radios"]:
         warnings.append("No Bluetooth radio is visible to the system (unplugged, or the driver did not load).")
+    lic_warn = LICENSE.warnings(JOBS.busy_devs())
+    warnings.extend(lic_warn)
+    if detail:
+        checks["license"] = LICENSE.status(JOBS.busy_devs())
     out = {"ok": not warnings, "warnings": warnings}
     if detail:
         out.update({"version": __version__, "result_schema": RESULT_SCHEMA, "uptime_s": int(time.time() - STARTED_AT), "instance": INSTANCE,
@@ -1585,6 +1601,12 @@ def main():
                     help="a resource to include even when the manager's list does not show it, e.g. 1.2=192.168.204.24 (repeatable)")
     ap.add_argument("--peer-port", type=int, default=None, help="port BluForge listens on at the resources (default: this server's own port)")
     ap.add_argument("--scan-interval", type=float, default=10.0, help="seconds between looks for resources (default %(default)s)")
+    ap.add_argument("--license-mode", choices=bt_license.MODES, default="enforce",
+                    help="per-radio Bluetooth license (APortsBT) read from btserver: enforce (default) refuses a job past the "
+                         "licensed radio count, warn only shows a warning, off skips the check")
+    ap.add_argument("--license-api", default=None,
+                    help="LANforge JSON API to read the license from (default: the --manager-api value). On a resource "
+                         "without its own JSON API, point this at the manager, e.g. http://192.168.204.10:8080")
     a = ap.parse_args()
     peers = []
     for spec in a.peer:
@@ -1644,7 +1666,16 @@ def main():
     if a.host not in LOOPBACK_HOSTS:
         print("[!] There is no login: anyone who can reach this port can control the radios. Use only on a trusted network, "
               "or listen on this machine only (--host 127.0.0.1) and tunnel (ssh -L %d:localhost:%d)." % (a.port, a.port), flush=True)
-    global CLUSTER
+    global CLUSTER, LICENSE
+    LICENSE = bt_license.LicenseCheck(api_url=a.license_api or a.manager_api, mode=a.license_mode)
+    if a.license_mode != "off":
+        LICENSE.refresh()
+        st = LICENSE.status()
+        print("[+] Bluetooth radio license (%s, mode %s): %s" % (
+            st["feature"], a.license_mode,
+            st["unsupported"] or ("%d radio(s)" % st["licensed_radios"] if st["licensed_radios"] is not None
+                                  else "not readable - " + st["error"])),
+            flush=True)
     if a.cluster == "auto":
         CLUSTER = clustermod.Cluster(JOBS.publish, socket.gethostname(), INSTANCE, a.port, manager_api=a.manager_api,
                                      static_peers=peers, peer_port=a.peer_port, scan_interval=a.scan_interval)
