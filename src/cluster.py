@@ -37,7 +37,7 @@ RESOURCE_QUERY = "/resource/all?fields=eid,hostname,ctrl-ip,phantom,hw%20version
 FILE_PREFIX = re.compile(r"^(\d+)__(.+)$")   # a result file of a resource is listed as "<base>__<name>"
 
 # how long each kind of forwarded request may take (Classic actions can legitimately run for minutes)
-TIMEOUTS = {"/api/classic/action": 200.0, "/api/stop_all": 60.0, "/api/stop": 25.0, "/api/conformance/answer": 10.0}
+TIMEOUTS = {"/api/classic/action": 200.0, "/api/stop_all": 60.0, "/api/stop": 45.0, "/api/conformance/answer": 10.0}
 DEFAULT_TIMEOUT = 15.0
 
 

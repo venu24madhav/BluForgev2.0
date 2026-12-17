@@ -49,6 +49,7 @@ cd deploy && ./package-offline.sh /tmp/bluforge.tar.gz
 
 ## Status and limits
 * Verified on a LANforge manager with eight BE200 radios and one resource with two. No real earbud, phone or other third-party device has been available yet, so the profile tests (A2DP, AVRCP, HFP) are not yet validated against real devices; `docs/QA_REPORT.md` lists this and the other open items.
+* Jobs run on at most as many radios as the LANforge `APortsBT` license allows, read from btserver (`licenses` on its CLI port, `docs/BT_LICENSE.md`).
 * **There is no login and the page is plain HTTP**: use it on an isolated lab network (`docs/ACCESS_CONTROL.md`).
 * Classic audio tests count audio underruns only on PipeWire. On a unit with real PulseAudio the A2DP test still runs, but underruns are reported as "not measured" and are not judged (details in `docs/QA_REPORT.md`).
 * Link delay is the time an audio packet needs to cross the link as the host sees it. It is not the audio latency a listener hears.
