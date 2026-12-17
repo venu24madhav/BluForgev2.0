@@ -184,7 +184,13 @@ class HciError(Exception):
     pass
 
 
+MGMT_OP_READ_INFO = 0x0004
 MGMT_OP_SET_POWERED = 0x0005
+MGMT_STATUS_BUSY = 0x0a
+MGMT_SETTING_POWERED = 0x00000001
+# How long a hand-back to BlueZ may take. Measured on 204.24 (two Intel BE200, 17 Dec 2026): a controller released
+# right after the other one took 12.5 s to report powered; on its own it takes well under a second.
+RESTORE_TIMEOUT_S = 25.0
 MGMT_EV_CMD_COMPLETE = 0x0001
 MGMT_EV_CMD_STATUS = 0x0002
 
@@ -231,6 +237,40 @@ def btmgmt_power(index, on, timeout=5.0):
                     status = body[2]
                     return status == 0, "mgmt status 0x%02x (status event)" % status
         return False, "timeout waiting for mgmt reply (index %d)" % index
+    finally:
+        s.close()
+
+
+def mgmt_powered(index, timeout=2.0):
+    """True/False from the controller's current settings (mgmt Read Controller Information), None when it cannot be
+    read (for example while the kernel is still re-registering the index after the user channel closed)."""
+    s = socket.socket(AF_BLUETOOTH, socket.SOCK_RAW | socket.SOCK_CLOEXEC, BTPROTO_HCI)
+    try:
+        _hci_bind(s, HCI_DEV_NONE, HCI_CHANNEL_CONTROL)
+        s.settimeout(timeout)
+        s.send(struct.pack("<HHH", MGMT_OP_READ_INFO, index, 0))
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                data = s.recv(512)
+            except socket.timeout:
+                break
+            if len(data) < 9:
+                continue
+            ev_code, ev_index, ev_len = struct.unpack("<HHH", data[:6])
+            body = data[6:6 + ev_len]
+            if ev_index != index or struct.unpack("<H", body[0:2])[0] != MGMT_OP_READ_INFO:
+                continue
+            if ev_code != MGMT_EV_CMD_COMPLETE or body[2] != 0:
+                return None
+            # reply: bdaddr(6) version(1) manufacturer(2) supported_settings(4) current_settings(4) ...
+            if len(body) < 3 + 6 + 1 + 2 + 4 + 4:
+                return None
+            current = struct.unpack("<I", body[3 + 13:3 + 17])[0]
+            return bool(current & MGMT_SETTING_POWERED)
+        return None
+    except OSError:
+        return None
     finally:
         s.close()
 
@@ -295,7 +335,7 @@ class HciSocket:
             # mid-handoff (confirmed by code review as a real dead-controller
             # path -- this is exactly what force_recover() exists for, so use
             # it here instead of leaving it as unreachable dead code).
-            force_recover(self.index, timeout=5.0)
+            force_recover(self.index)
             raise HciError(
                 "bind HCI_CHANNEL_USER on hci%d failed after retrying for 3s (%s, mgmt "
                 "power-off said: %s). Another process may be holding this controller "
@@ -378,7 +418,7 @@ class HciSocket:
             self._opened_user_channel = False
         if restore_to_bluez:
             time.sleep(0.1)
-            return force_recover(self.index, timeout=5.0)
+            return force_recover(self.index)
         return True, "not requested"
 
     def __enter__(self):
@@ -821,25 +861,39 @@ class _ExtReassembler:
         return done
 
 
-def force_recover(index, timeout=10.0):
-    """Explicitly ask bluetoothd to re-power a controller, retrying for up
-    to `timeout` seconds. Exists because an abruptly-killed process holding
-    a controller's HCI_CHANNEL_USER socket (e.g. SIGKILL, which skips
-    HciSocket.close()'s cleanup) was observed live to leave the kernel's own
-    close-time HCI_Reset timing out (dmesg: "HCI reset during shutdown
-    failed", "Opcode 0x0c03 failed: -110"), leaving the controller reporting
-    Powered=no / PowerState=on until explicitly re-powered. A single
-    `btmgmt_power(index, True)` call was sufficient to fully recover all 3
-    affected controllers in that incident; this wraps it with retries for
-    robustness. Safe to call on a controller that is already fine."""
-    deadline = time.time() + timeout
+def force_recover(index, timeout=RESTORE_TIMEOUT_S):
+    """Hand a controller back to bluetoothd (mgmt power on) and wait until it really reports powered.
+    Returns (ok, message). Safe to call on a controller that is already fine.
+
+    Exists because an abruptly-killed process holding a controller's HCI_CHANNEL_USER socket (SIGKILL skips
+    HciSocket.close()) was observed live to leave the controller Powered=no until explicitly re-powered.
+
+    A power-on can be slow: on 204.24 (two Intel BE200) a controller released right after the other took 12.5 s.
+    The old loop sent a new request every 0.5 s and gave up after 5 s. While the first request was still pending,
+    every later one was answered Busy (mgmt status 0x0a): the radio did come up a few seconds later, but the job had
+    already reported it "NOT confirmed restored". Now one request is sent; Busy or no reply means a power-on is
+    already under way (ours, or bluetoothd's own when the index reappears), so we wait for the controller's powered
+    setting instead of piling up requests, and only then decide."""
+    start = time.time()
+    deadline = start + timeout
     last = (False, "not attempted")
+
+    def done(how):
+        return True, "%s after %.1fs" % (how, time.time() - start)
+
     while time.time() < deadline:
-        last = btmgmt_power(index, True)
+        if mgmt_powered(index):
+            return done("powered")
+        last = btmgmt_power(index, True, timeout=max(0.5, min(15.0, deadline - time.time())))
         if last[0]:
-            return last
-        time.sleep(0.5)
-    return last
+            return done("powered on (%s)" % last[1])
+        in_progress = "0x%02x" % MGMT_STATUS_BUSY in last[1] or "timeout" in last[1]
+        wait_until = min(deadline, time.time() + (15.0 if in_progress else 0.5))
+        while time.time() < wait_until:
+            if mgmt_powered(index):
+                return done("powered")
+            time.sleep(0.25)
+    return False, "%s; still not powered after %.0fs" % (last[1], time.time() - start)
 
 
 if __name__ == "__main__":
