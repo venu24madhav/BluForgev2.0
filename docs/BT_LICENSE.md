@@ -8,17 +8,26 @@ APortsBT 8 LF3oc4SLpMO7E ben-test 1828665976
 ```
 
 ## Where the count comes from
-BluForge never reads the license file itself: the keys are encrypted and only btserver can validate them. It asks the
-LANforge JSON API (`GET http://127.0.0.1:8080/misc/license`, the call lanforge-scripts uses to list licenses) and sums the
-unexpired `APortsBT` lines. The count is read at start-up and then at most once a minute. The path, JSON key and feature
-name are constants at the top of `src/bt_license.py`.
+BluForge never reads the license file itself: the keys are encrypted and only btserver can validate them. It asks
+btserver directly, on its CLI port 4001, with the `licenses` command, and reads the `Bluetooth-Radios` field, which is
+the validated sum of the installed `APortsBT` keys. On LANforge 5.5.4 with Ben's test key the answer contains:
+
+```
+Version: 5.5.4  Compiled on: Wed Dec 16 12:45:42 PM PST 2026
+Licenses: Shelves: 2  Cards: 999 ...
+  WEBGUI-ROBOT: 0 LF-WEBGUI: 1 WEBGUI-FRAMEGEN: 0 Bluetooth-Radios: 8
+LANforge Licenses expire in: 280 days.
+```
+
+The JSON API on port 8080 is not used: on 5.5.3 and 5.5.4 its `/misc/license` answer is empty, and
+`/cli-json/licenses` returns only the command's result code. The count is read at start-up and then at most once a
+minute. The port, command and field name are constants at the top of `src/bt_license.py`.
 
 ## LANforge build
-`APortsBT` keys work from **LANforge 5.5.4** on. BluForge first reads the manager's version (`GET /resource/1/1`, field
-`sw version`). On an older build (for example 5.5.3.1) it does not read the license list: every job is refused, and the
-page's warning banner says the keys are not supported by this LANforge build and to upgrade to 5.5.4 or later. When the
-version cannot be read, the license list decides as below. An empty license list from btserver is treated as "could not
-read", not as "no Bluetooth license".
+`APortsBT` keys work from **LANforge 5.5.4** on. An older build (for example 5.5.3.1) has no `Bluetooth-Radios` field in
+its `licenses` answer. Then every job is refused, and the page's warning banner says the keys are not supported by this
+LANforge build and to upgrade to 5.5.4 or later. The check re-reads btserver every minute, so after an upgrade jobs are
+allowed again without restarting BluForge.
 
 ## The rule
 Like LANforge Layer-3 licenses, a radio counts only while a job runs on it (interference, advertising, sniff, or a Classic
@@ -37,6 +46,6 @@ job on one more radio than the license allows is refused with a message that say
 | Option | Meaning |
 |---|---|
 | `--license-mode enforce\|warn\|off` | see above (default `enforce`) |
-| `--license-api URL` | JSON API to read the license from (default: the `--manager-api` value, `http://127.0.0.1:8080`) |
+| `--license-api URL` | LANforge manager whose btserver holds the license; only its host is used (default: the `--manager-api` value, `http://127.0.0.1:8080`) |
 
-On a cluster resource that has no JSON API of its own, point `--license-api` at the manager.
+On a cluster resource, point `--license-api` at the manager so the manager's license is used.

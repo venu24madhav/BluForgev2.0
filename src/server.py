@@ -1605,8 +1605,9 @@ def main():
                     help="per-radio Bluetooth license (APortsBT) read from btserver: enforce (default) refuses a job past the "
                          "licensed radio count, warn only shows a warning, off skips the check")
     ap.add_argument("--license-api", default=None,
-                    help="LANforge JSON API to read the license from (default: the --manager-api value). On a resource "
-                         "without its own JSON API, point this at the manager, e.g. http://192.168.204.10:8080")
+                    help="LANforge manager whose btserver holds the license; its host is used and the license is read "
+                         "with 'licenses' on btserver's CLI port 4001 (default: the --manager-api value). On a resource, "
+                         "point this at the manager, e.g. http://192.168.204.10:8080")
     a = ap.parse_args()
     peers = []
     for spec in a.peer:

@@ -1,45 +1,46 @@
 """bt_license.py - how many Bluetooth radios this LANforge system is licensed to run at once.
 
 The count comes from btserver, never from the license file: the keys are encrypted and only btserver can tell a valid key
-from a made-up line. BluForge asks the LANforge JSON API (served for btserver on port 8080) for the license list, the same
-list lanforge-scripts reads in LFCliBase.check_connect (GET /misc/license -> {"license": "<one license per line>"}), and
-looks for the Bluetooth radio feature:
+from a made-up line. BluForge asks btserver itself, on its text CLI port (4001), with the `licenses` command. btserver
+answers with the licenses it has validated, for example (LANforge 5.5.4):
 
-    APortsBT 8 LF3oc4SLpMO7E ben-test 1828665976
-    FEATURE  N KEY           NAME     EXPIRY (unix time, or "forever")   [NODELOCK_MAC]
+    Version: 5.5.4  Compiled on: Wed Dec 16 12:45:42 PM PST 2026
+    Licenses: Shelves: 2  Cards: 999  Ports: 20000 ...
+      WEBGUI-ROBOT: 0 LF-WEBGUI: 1 WEBGUI-FRAMEGEN: 0 Bluetooth-Radios: 8
+    LANforge Licenses expire in: 280 days.
+
+`Bluetooth-Radios` is the validated sum of the APortsBT keys. The JSON API on port 8080 is not used: its /misc/license
+answer is empty on 5.5.3 and 5.5.4, and /cli-json/licenses returns only the command's result code, not the text.
+
+LANforge builds before MIN_LF_VERSION (5.5.4) do not know the APortsBT key: their `licenses` answer has no
+Bluetooth-Radios field. On such a build the check reports "not supported by this LANforge build" and, in enforce mode,
+refuses every job with that reason.
 
 The rule follows how LANforge licenses Layer-3 traffic: a radio counts against the license only while a job runs on it.
 Starting a job on one more radio than the license allows is refused; idle or reserved radios do not count.
 
 Modes (server.py --license-mode):
-  enforce  refuse a job that would exceed the licensed count. No APortsBT line means 0 radios. When btserver cannot be
+  enforce  refuse a job that would exceed the licensed count. Bluetooth-Radios: 0 means no radio. When btserver cannot be
            reached, the last count read within GRACE_S is used; without one, jobs are refused with the reason.
   warn     never refuse; the page shows a warning when a job runs past the licensed count or the license cannot be read.
   off      no license check at all (the default for imports, so the hardware-free tests and tools are unaffected).
 
-LANforge builds older than MIN_LF_VERSION (5.5.4) cannot validate APortsBT keys at all, so on such a build the check does not
-read the license list: it reports "not supported by this LANforge build" and, in enforce mode, refuses every job with that
-reason. The version comes from the manager's resource record (GET /resource/1/1, field 'sw version'). When the version
-cannot be read, the license list is read as usual.
-
-Everything that may need changing when the btserver API is confirmed is a constant or an argument here: the URL path
-(LICENSE_PATH), the JSON key (LICENSE_KEY) and the feature name (FEATURE).
+The CLI port, the command and the field name are constants here.
 """
-import http.client
-import json
 import re
+import socket
 import threading
 import time
 
-FEATURE = "APortsBT"            # the per-radio Bluetooth license feature
-LICENSE_PATH = "/misc/license"  # JSON API path that returns the license list btserver accepted
-LICENSE_KEY = "license"         # key of the license text in that answer
+FEATURE = "APortsBT"              # the per-radio Bluetooth license key, as installed in LANforge
+FIELD = "Bluetooth-Radios"        # how btserver's `licenses` answer reports the validated APortsBT count
+CLI_PORT = 4001                   # btserver's text CLI
+CLI_COMMAND = "licenses"
 MODES = ("enforce", "warn", "off")
-REFRESH_S = 60.0                # how often the count is read again
-GRACE_S = 3600.0                # how long a count read earlier stays in force while btserver cannot be reached
-TIMEOUT_S = 3.0
-MIN_LF_VERSION = (5, 5, 4)      # first LANforge build whose btserver knows the APortsBT key
-VERSION_PATH = "/resource/1/1?fields=sw%20version"   # the manager's own resource record
+MIN_LF_VERSION = (5, 5, 4)        # first LANforge build whose btserver knows the APortsBT key
+REFRESH_S = 60.0                  # how often the count is read again
+GRACE_S = 3600.0                  # how long a count read earlier stays in force while btserver cannot be reached
+TIMEOUT_S = 5.0
 
 
 def parse_lf_version(text):
@@ -49,68 +50,74 @@ def parse_lf_version(text):
 
 
 def version_text(v):
-    return ".".join(str(x) for x in v)
+    return ".".join(str(x) for x in v) if v else "?"
+
+
+def parse_licenses_answer(text):
+    """btserver `licenses` answer -> {'version', 'has_licenses', 'bt_radios', 'expire_days'}.
+
+    bt_radios is None when the answer has no Bluetooth-Radios field (a build that does not know the key)."""
+    text = text or ""
+    m = re.search(r"Version:\s*(\d+(?:\.\d+)+)", text)
+    version = parse_lf_version(m.group(1)) if m else None
+    m = re.search(r"\b%s:\s*(\d+)" % re.escape(FIELD), text)
+    bt = int(m.group(1)) if m else None
+    m = re.search(r"Licenses expire in:\s*(-?\d+)\s*day", text)
+    days = int(m.group(1)) if m else None
+    return {"version": version, "has_licenses": "Licenses:" in text, "bt_radios": bt, "expire_days": days}
 
 
 def unsupported_message(version, feature=FEATURE):
-    return ("Bluetooth radio licenses (%s) are not supported by LANforge %s on this system: the keys work from LANforge %s "
-            "on. Upgrade LANforge to %s or later and install the %s key; until then no Bluetooth job can start."
-            % (feature, version_text(version), version_text(MIN_LF_VERSION), version_text(MIN_LF_VERSION), feature))
+    if version and version < MIN_LF_VERSION:
+        head = "Bluetooth radio licenses (%s) are not supported by LANforge %s on this system" % (feature, version_text(version))
+    else:
+        head = ("This LANforge build (%s) does not report a Bluetooth radio license (%s)"
+                % (version_text(version), feature))
+    return ("%s: the keys work from LANforge %s on. Upgrade LANforge to %s or later and install the %s key; until then "
+            "no Bluetooth job can start." % (head, version_text(MIN_LF_VERSION), version_text(MIN_LF_VERSION), feature))
 
 
-def parse_license_text(text, feature=FEATURE, now=None):
-    """License text -> (count, notes). Sums every unexpired line for `feature`. Lines that cannot be read are skipped."""
-    now = time.time() if now is None else now
-    count, notes = 0, []
-    # the API has been seen to return the newlines escaped ("\\n"), as lanforge-scripts also handles
-    for line in re.split(r"\\n|\\r|\r|\n", text or ""):
-        hunks = line.split()
-        if not hunks or hunks[0] != feature:
-            continue
-        try:
-            n = int(hunks[1])
-        except (IndexError, ValueError):
-            notes.append("unreadable %s line ignored" % feature)
-            continue
-        expiry = hunks[4] if len(hunks) > 4 else "forever"
-        if expiry != "forever":
+def host_of(api_url):
+    """'http://192.168.204.10:8080' -> '192.168.204.10'."""
+    u = str(api_url or "").split("://", 1)[-1]
+    return u.partition("/")[0].rpartition(":")[0] or u.partition("/")[0] or "127.0.0.1"
+
+
+def read_btserver_licenses(host, port=CLI_PORT, timeout=TIMEOUT_S):
+    """Run `licenses` on btserver's CLI and return the text it printed."""
+    out = b""
+    with socket.create_connection((host, port), timeout=timeout) as s:
+        s.settimeout(timeout)
+        s.sendall(("%s\n" % CLI_COMMAND).encode())
+        deadline = time.time() + timeout
+        while time.time() < deadline:
             try:
-                if int(expiry) < now:
-                    notes.append("%s license for %d radio(s) expired on %s"
-                                 % (feature, n, time.strftime("%Y-%m-%d", time.localtime(int(expiry)))))
-                    continue
-            except ValueError:
-                notes.append("%s line with an unreadable expiry ignored" % feature)
-                continue
-        count += n
-    return count, notes
-
-
-def _http_get_json(base_url, path, timeout=TIMEOUT_S):
-    u = base_url.split("://", 1)[-1]
-    host, _, port = u.partition("/")[0].partition(":")
-    c = http.client.HTTPConnection(host, int(port or 80), timeout=timeout)
-    try:
-        # the LANforge JSON API answers HTTP 500 to a request that has no Accept header
-        c.request("GET", path, headers={"Accept": "application/json"})
-        r = c.getresponse()
-        raw = r.read()
-    finally:
-        c.close()
-    if r.status != 200:
-        raise RuntimeError("HTTP %d" % r.status)
-    return json.loads(raw)
+                d = s.recv(65536)
+            except socket.timeout:
+                break
+            if not d:
+                break
+            out += d
+            # btserver ends each command's answer with a result line: ' >>RSLT: 0  Cmd: 'licenses''
+            if re.search(rb">>RSLT:[^\n]*Cmd:\s*'%s'" % CLI_COMMAND.encode(), out):
+                break
+    text = out.decode("utf-8", "replace")
+    if "Cmd: '%s'" % CLI_COMMAND not in text:
+        raise RuntimeError("no answer to '%s' from btserver" % CLI_COMMAND)
+    return text
 
 
 class LicenseCheck:
-    def __init__(self, api_url="http://127.0.0.1:8080", mode="off", feature=FEATURE, path=LICENSE_PATH,
-                 fetch=None, clock=time.time, fetch_version=None):
+    def __init__(self, api_url="http://127.0.0.1:8080", mode="off", feature=FEATURE, fetch=None, clock=time.time,
+                 cli_port=CLI_PORT):
+        """api_url names the LANforge manager (its JSON API URL, as --manager-api); only its host is used: the license is
+        read from btserver's CLI on that host. fetch() may be given instead and must return the `licenses` text."""
         if mode not in MODES:
             raise ValueError("license mode must be one of %s" % ", ".join(MODES))
-        self.api_url, self.mode, self.feature, self.path = api_url, mode, feature, path
-        self._fetch = fetch or (lambda: _http_get_json(self.api_url, self.path))
-        # an injected license fetch without a version fetch (the tests) skips the build check
-        self._fetch_version = fetch_version or (None if fetch else (lambda: _http_get_json(self.api_url, VERSION_PATH)))
+        self.api_url, self.mode, self.feature = api_url, mode, feature
+        self.host, self.cli_port = host_of(api_url), cli_port
+        self.source = "btserver %s:%d '%s'" % (self.host, cli_port, CLI_COMMAND)
+        self._fetch = fetch or (lambda: read_btserver_licenses(self.host, self.cli_port))
         self._clock = clock
         self._lock = threading.Lock()
         self._refreshing = False
@@ -119,46 +126,31 @@ class LicenseCheck:
         self.tried_at = None
         self.error = ""
         self.notes = []
-        self.lf_version = None      # LANforge version tuple of the manager, None when unknown
-        self.unsupported = ""       # set when that build is too old for APortsBT keys
+        self.lf_version = None      # LANforge version tuple btserver reported, None when unknown
+        self.unsupported = ""       # set when that build does not know the Bluetooth key
 
     # ------------------------------------------------------------ reading
     def refresh(self):
-        """Read the license list from btserver now. Never raises."""
+        """Read the license from btserver now. Never raises."""
         now = self._clock()
-        version = self._read_version()
-        if version is not None and version < MIN_LF_VERSION:
-            with self._lock:
-                self.lf_version, self.unsupported = version, unsupported_message(version, self.feature)
-                self.count, self.read_at, self.tried_at, self.error, self.notes = None, None, now, "", []
-            return
         try:
-            data = self._fetch()
-            text = data.get(LICENSE_KEY) if isinstance(data, dict) else None
-            if not isinstance(text, str):
-                raise RuntimeError("no '%s' field in the answer from %s%s" % (LICENSE_KEY, self.api_url, self.path))
-            if not text.strip():
-                # btserver always lists some license once it has loaded them, so an empty list is not 'no BT license'
-                raise RuntimeError("btserver returned an empty license list")
-            count, notes = parse_license_text(text, self.feature, now)
+            got = parse_licenses_answer(self._fetch())
+            if not got["has_licenses"]:
+                raise RuntimeError("btserver's '%s' answer has no license list" % CLI_COMMAND)
+            notes = []
+            if got["expire_days"] is not None and got["expire_days"] <= 30:
+                notes.append("LANforge licenses expire in %d day(s)." % got["expire_days"])
             with self._lock:
-                self.count, self.read_at, self.tried_at, self.error, self.notes = count, now, now, "", notes
-                self.lf_version, self.unsupported = version, ""
+                self.lf_version, self.tried_at, self.error = got["version"], now, ""
+                if got["bt_radios"] is None:
+                    self.unsupported = unsupported_message(got["version"], self.feature)
+                    self.count, self.read_at, self.notes = None, None, []
+                else:
+                    self.unsupported = ""
+                    self.count, self.read_at, self.notes = got["bt_radios"], now, notes
         except Exception as e:
             with self._lock:
-                self.tried_at, self.error = now, "%s%s: %s" % (self.api_url, self.path, e)
-                self.lf_version, self.unsupported = version, ""
-
-    def _read_version(self):
-        """LANforge version of the manager, or None when it cannot be read (then the license list decides)."""
-        if self._fetch_version is None:
-            return None
-        try:
-            data = self._fetch_version()
-            rec = data.get("resource") if isinstance(data, dict) else None
-            return parse_lf_version((rec or {}).get("sw version"))
-        except Exception:
-            return None
+                self.tried_at, self.error = now, "%s: %s" % (self.source, e)
 
     def _stale(self):
         return self.tried_at is None or self._clock() - self.tried_at >= REFRESH_S
@@ -219,7 +211,7 @@ class LicenseCheck:
             self.refresh_in_background()
         with self._lock:
             known = self.count is not None and self.read_at is not None and self._clock() - self.read_at <= GRACE_S
-            return {"mode": self.mode, "feature": self.feature, "source": self.api_url + self.path,
+            return {"mode": self.mode, "feature": self.feature, "source": self.source,
                     "licensed_radios": self.count if known else None, "radios_in_use": len(set(busy_devs)),
                     "read_at": self.read_at, "error": self.error, "notes": list(self.notes),
                     "lanforge_version": version_text(self.lf_version) if self.lf_version else None,
