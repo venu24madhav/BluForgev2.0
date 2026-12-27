@@ -23,6 +23,7 @@ import bluforge_classic as bc
 import conf_catalog as cat
 import conf_report
 import conf_runner as cr
+import dut_control
 import conf_trace as tr
 import conf_ts_import
 
@@ -183,7 +184,14 @@ class Station:
         """Every attribute of every SDP record (`sdptool records --raw`): the AVRCP checks need Supported Features."""
         if not shutil.which("sdptool"):
             return False, "sdptool is not installed (bluez-deprecated): the SDP records cannot be read"
-        rc, txt = bc._run(["sdptool", "-i", "hci%d" % self.hci, "records", "--raw", self.addr], 45)
+        t0, silent = time.time(), True
+        for _attempt in range(3):            # a DUT can miss one page (it listens only in short windows)
+            rc, txt = bc._run(["sdptool", "-i", "hci%d" % self.hci, "records", "--raw", self.addr], 45)
+            silent = "Host is down" in txt or "timed out" in txt      # no answer, or a link that went silent
+            if not silent or time.time() - t0 > 60:
+                break
+        if silent:
+            return False, "the DUT did not answer (%d attempts): switch it on, bring it closer, and check it is not connected to another device" % (_attempt + 1)
         if "Attribute 0x" in txt:
             return True, txt
         return False, "sdptool could not read the DUT's records: %s" % (txt.strip().splitlines() or ["no output"])[-1]
@@ -207,6 +215,14 @@ class Station:
 
     def disconnect_avrcp(self, timeout=15):
         self._call("DisconnectProfile", self._avrcp_uuid(), timeout)
+
+    def avctp_open(self, timeout=10):
+        """BluForge's own control channel to the DUT (avctp_raw.py); BlueZ's AVRCP must be released first."""
+        import avctp_raw
+        try:
+            return avctp_raw.connect(self.bz.get(self.bz.adapter, bc.IF_ADAPTER, "Address"), self.addr, timeout)
+        except OSError as e:
+            raise cr.StationError("control channel (PSM 23): %s" % e)
 
     def passthrough(self, key):
         """Send one PASS THROUGH press + release through BlueZ (org.bluez.MediaControl1)."""
@@ -244,10 +260,19 @@ def stdin_asker(station, interactive):
     """Return ask_fn(prompt) reading answers from stdin while keeping D-Bus serviced."""
     def ask(prompt):
         if interactive:
+            if prompt.get("command"):
+                sys.stdout.write("\n    %s\n" % prompt["command"])
             sys.stdout.write("\n[?] %s\n    answer (%s): " % (prompt["text"], " / ".join(prompt["choices"])))
             sys.stdout.flush()
         end = time.time() + prompt["timeout"]
+        detect = prompt.get("detect")
         while time.time() < end and not station.stopped():
+            try:
+                seen = detect() if detect is not None else None
+                if seen:
+                    return None if seen == dut_control.LOST else cr.Operator.DETECTED
+            except (bc.ClassicError, cr.StationError):
+                pass                                         # the DUT may be off for a moment: look again
             try:
                 r, _, _ = select.select([sys.stdin], [], [], 0.2)
             except (OSError, ValueError):
@@ -267,12 +292,54 @@ def stdin_asker(station, interactive):
                 except ValueError:
                     continue
                 if msg.get("prompt") == prompt["id"]:
-                    return msg.get("answer")
+                    ans = msg.get("answer")
+                    return ans if ans in prompt["choices"] else None
                 continue
             if interactive:
                 return line.lower()
         return None
     return ask
+
+
+def device_config(a):
+    """--dut JSON -> validated description of the device under test, or None."""
+    try:
+        return dut_control.parse(a.dut)
+    except ValueError as e:
+        bc.die("device: %s" % e)
+
+
+def make_operator(a, bz, st):
+    """Who or what makes the device act: a person (page or terminal), commands over SSH, or nobody."""
+    cfg = device_config(a)
+    ctl = dut_control.Control(cfg, bz.get(bz.adapter, bc.IF_ADAPTER, "Address"))
+    ask = None
+    if cfg is None or cfg["control"] in ("person", "console"):
+        if a.operator == "gui":
+            ask = stdin_asker(st, interactive=False)
+        elif a.operator == "tty":
+            ask = stdin_asker(st, interactive=sys.stdin.isatty())
+    if ctl.mode == "ssh":
+        r = dut_control.check(cfg, st.addr)
+        if not r["ok"]:
+            st.close()
+            bc.die("device control over SSH: %s" % r["error"])
+        bc.say("+", "device control over SSH: %s (%s)" % (cfg["host"], r["system"]))
+        if r.get("warning"):
+            bc.say("!", r["warning"])
+    return cr.Operator(ask, emit=bc.emit, control=ctl)
+
+
+def device_meta(op):
+    """The device description for the report: how its actions were started, without host or user name."""
+    c = op.control
+    return {"type": c.cfg["type"], "control": c.mode if op.present else "none", "commands": c.log}
+
+
+def add_dut_argument(q):
+    q.add_argument("--dut", default=None, metavar="JSON",
+                   help='the device under test: {"type": "product|board", "control": "person|ssh|console|none", "host": ..., "user": ..., '
+                        '"port": ..., "adapter": "hci0", "commands": {"next": "..."}} (see dut_control.py)')
 
 
 def parse_declared(items, ics_path=None):
@@ -306,6 +373,7 @@ def job_conformance(a, bz):
         declared = parse_declared(a.declare, a.ics)
     except (OSError, ValueError) as e:
         bc.die("DUT profile: %s" % e)
+    device_config(a)
     bc.ensure_powered(bz)
     bc.ensure_device(bz, addr, a.scan)
     dp = bz.dev_path(addr)
@@ -326,23 +394,18 @@ def job_conformance(a, bz):
     st = Station(bz, addr, a.audio_user, use_trace=not a.no_trace, latency_ms=a.latency)
     if st.trace_error:
         bc.say("!", st.trace_error)
-    ask = None
-    if a.operator == "gui":
-        ask = stdin_asker(st, interactive=False)
-    elif a.operator == "tty":
-        ask = stdin_asker(st, interactive=sys.stdin.isatty())
-    op = cr.Operator(ask, emit=bc.emit)
+    op = make_operator(a, bz, st)
     bc.say("*", "conformance run on %s via hci%d: %s; operator: %s" % (
         addr, bz.hci, ", ".join(procs) if procs else "all procedures", a.operator))
     try:
-        result = cr.run(st, op, procs, declared, say=bc.say, emit=bc.emit)
+        result = cr.run(st, op, procs, declared, say=bc.say, emit=bc.emit, level=a.level)
     finally:
         st.close()
     t_end = time.time()
     meta = {"stamp": stamp, "addr": addr, "hci": bz.hci, "host": socket.gethostname(), "kernel": os.uname().release,
             "started": datetime.datetime.fromtimestamp(t_start, datetime.timezone.utc).isoformat(timespec="seconds"),
             "finished": datetime.datetime.fromtimestamp(t_end, datetime.timezone.utc).isoformat(timespec="seconds"),
-            "duration_s": round(t_end - t_start, 1), "operator": a.operator, "procedures_selected": procs,
+            "duration_s": round(t_end - t_start, 1), "operator": a.operator, "device": device_meta(op), "procedures_selected": procs,
             "ts_documents": conf_ts_import.load_meta(), "overrides": a.overrides,
             "trace": {"notes": ([st.trace_error] if st.trace_error else [])
                       + (st.recorder.integrity()["notes"] if st.recorder else [])}}
@@ -372,6 +435,8 @@ def add_parser(sub_fn):
     q.add_argument("--overrides", default=None, help="reviewer mapping file (see conf_catalog.load_overrides)")
     q.add_argument("--no-trace", action="store_true", help="do not record the HCI trace (weaker evidence)")
     q.add_argument("--latency", type=int, default=100, help="stream latency ms")
+    q.add_argument("--level", type=int, default=100, choices=range(1, 101), metavar="1-100", help="loudness of the test tone, %%")
+    add_dut_argument(q)
     q.add_argument("--scan", type=int, default=20)
     return q
 
@@ -391,6 +456,7 @@ def job_avrcp_conformance(a, bz):
         if k not in ("dut_can_connect", "dut_can_disconnect") or v.lower() not in ("yes", "no", "true", "false"):
             bc.die("--declare expects dut_can_connect or dut_can_disconnect = yes|no")
         declared[k] = v.lower() in ("yes", "true")
+    device_config(a)
     bc.ensure_powered(bz)
     bc.ensure_device(bz, addr, a.scan)
     if not bz.get(bz.dev_path(addr), bc.IF_DEVICE, "Paired"):
@@ -404,12 +470,7 @@ def job_avrcp_conformance(a, bz):
     st = Station(bz, addr, a.audio_user, use_trace=not a.no_trace)
     if st.trace_error:
         bc.say("!", st.trace_error)
-    ask = None
-    if a.operator == "gui":
-        ask = stdin_asker(st, interactive=False)
-    elif a.operator == "tty":
-        ask = stdin_asker(st, interactive=sys.stdin.isatty())
-    op = cr.Operator(ask, emit=bc.emit)
+    op = make_operator(a, bz, st)
     bc.say("*", "AVRCP validation on %s via hci%d: %s; operator: %s" % (
         addr, bz.hci, ", ".join(procs) if procs else "all procedures", a.operator))
     try:
@@ -420,7 +481,7 @@ def job_avrcp_conformance(a, bz):
     meta = {"stamp": stamp, "addr": addr, "hci": bz.hci, "host": socket.gethostname(), "kernel": os.uname().release,
             "started": datetime.datetime.fromtimestamp(t_start, datetime.timezone.utc).isoformat(timespec="seconds"),
             "finished": datetime.datetime.fromtimestamp(t_end, datetime.timezone.utc).isoformat(timespec="seconds"),
-            "duration_s": round(t_end - t_start, 1), "operator": a.operator, "procedures_selected": procs,
+            "duration_s": round(t_end - t_start, 1), "operator": a.operator, "device": device_meta(op), "procedures_selected": procs,
             "ts_documents": conf_ts_import.load_meta(),
             "trace": {"notes": ([st.trace_error] if st.trace_error else [])
                       + (st.recorder.integrity()["notes"] if st.recorder else [])}}
@@ -447,6 +508,7 @@ def add_avrcp_parser(sub_fn):
     q.add_argument("--declare", action="append", default=[], metavar="KEY=yes|no",
                    help="DUT profile facts: dut_can_connect, dut_can_disconnect")
     q.add_argument("--no-trace", action="store_true", help="do not record the HCI trace (most checks need it)")
+    add_dut_argument(q)
     q.add_argument("--scan", type=int, default=20)
     return q
 
@@ -587,14 +649,26 @@ class HfpStation(Station):
         done = [r for r in recs if r.get("event") == "complete"]
         return {"requested": req[-1] if req else None, "result": done[-1] if done else None, "error": self.watch.error}
 
+    RELEASE_WAIT_S = 5.0                     # on a weak link the release is repeated on the air: 2.2 s seen with a real headset
+
     def sco_released(self, t1):
         if self.watch.error:
             return True                      # no HCI events to look at: the socket close is all we know
-        self.pump(0.5)
         done = [r for r in self.watch.records if r.get("event") == "complete" and r["status"] == 0]
         h = done[-1]["handle"] if done else None
-        return any(r.get("event") == "disconnect" and r["t"] >= t1 - 0.05 and (h is None or r["handle"] == h)
-                   for r in self.watch.records)
+        end = time.time() + self.RELEASE_WAIT_S
+        while True:
+            self.pump(0.5)
+            if any(r.get("event") == "disconnect" and r["t"] >= t1 - 0.05 and (h is None or r["handle"] == h)
+                   for r in self.watch.records):
+                return True
+            if time.time() >= end or bc.STOP.is_set():
+                return False
+
+    def signal(self):
+        """Received signal of the device: dB from the radio's ideal range (0 = inside it, not dBm), or None."""
+        v = [x for x in (bc.link_stats(self.hci, self.addr)["rssi"] for _ in range(3)) if x is not None]
+        return sorted(v)[len(v) // 2] if v else None
 
     def sco_close(self, sco):
         try:
@@ -602,12 +676,14 @@ class HfpStation(Station):
         except OSError:
             pass
 
-    def sco_exchange(self, sco, codec, seconds, service=None):
-        """Send the test tone for `seconds` (none for LC3-SWB) and read what the HF sends back."""
+    def sco_exchange(self, sco, codec, seconds, service=None, stream=None, cap=None):
+        """Send the test tone for `seconds` (none for LC3-SWB) and read what the HF sends back. With `stream`, those bytes are
+        sent once instead of the tone. With `cap` (a dict), the received bytes and the time of every packet are kept in it
+        for hfp_voice.py: rx, rx_marks and tx_marks [(bytes so far, time)], flags [(first byte, end byte, packet status)]."""
         import hfp_audio
         rate = hfp_audio.BYTES_PER_S.get(codec, 8000)
-        stream = None
-        if codec in ("CVSD", "mSBC"):
+        once = stream is not None
+        if not once and codec in ("CVSD", "mSBC"):
             try:
                 stream = bc.hfp_stream_bytes(codec, 10)
             except RuntimeError as e:
@@ -627,20 +703,33 @@ class HfpStation(Station):
             pst = {"ok": 0, "possibly_invalid": 0, "no_data": 0, "partially_lost": 0}
         except OSError:
             pass
+        if cap is not None:
+            cap.update(rx=bytearray(), rx_marks=[], tx_marks=[], flags=[])
         sco.setblocking(False)
+        if cap is not None:
+            try:                                 # audio that waited in the socket would carry a wrong time
+                while sco.recv(1024):
+                    pass
+            except OSError:
+                pass
         t0 = nxt = time.time()
         while time.time() - t0 < seconds and not bc.STOP.is_set():
             now = time.time()
-            if stream and now >= nxt:
+            # with cap, one packet goes out for each one that came in: the radio's own clock paces the sending, so nothing
+            # queues up in the radio and the delay measured from these times is not BluForge's own backlog
+            if stream and (now >= nxt if cap is None or not cap["rx"] else tx < len(cap["rx"])):
                 try:
-                    tx += sco.send((stream + stream)[pos:pos + chunk])
+                    if cap is not None:
+                        cap["tx_marks"].append((tx, now))
+                    tx += sco.send(stream[pos:pos + chunk].ljust(chunk, b"\0") if once else (stream + stream)[pos:pos + chunk])
                 except BlockingIOError:
                     pass
                 except OSError:
                     break
-                pos = (pos + chunk) % len(stream)
+                pos = pos + chunk if once else (pos + chunk) % len(stream)
                 nxt += period
             try:
+                flag = 0
                 if pst is not None:
                     got, anc, _fl, _ad = sco.recvmsg(1024, 64)
                     for lvl, typ, dat in anc:
@@ -654,6 +743,10 @@ class HfpStation(Station):
                     got = sco.recv(1024)
                 rx += len(got)
                 tr = time.time()
+                if cap is not None and got:
+                    cap["flags"].append((len(cap["rx"]), len(cap["rx"]) + len(got), flag))
+                    cap["rx"] += got
+                    cap["rx_marks"].append((len(cap["rx"]), tr))
                 if got:
                     pk["total"] += 1
                     pk["empty"] += not any(got)
@@ -705,6 +798,7 @@ def job_hfp_conformance(a, bz):
         if k not in ("dut_can_connect", "dut_can_disconnect") or v.lower() not in ("yes", "no", "true", "false"):
             bc.die("--declare expects dut_can_connect or dut_can_disconnect = yes|no")
         declared[k] = v.lower() in ("yes", "true")
+    device_config(a)
     bc.ensure_powered(bz)
     bc.ensure_device(bz, addr, a.scan)
     if not bz.get(bz.dev_path(addr), bc.IF_DEVICE, "Paired"):
@@ -716,12 +810,7 @@ def job_hfp_conformance(a, bz):
         bc.say("!", st.trace_error)
     if st.watch.error:
         bc.say("!", "voice link parameters will not be shown: %s" % st.watch.error)
-    ask = None
-    if a.operator == "gui":
-        ask = stdin_asker(st, interactive=False)
-    elif a.operator == "tty":
-        ask = stdin_asker(st, interactive=sys.stdin.isatty())
-    op = cr.Operator(ask, emit=bc.emit)
+    op = make_operator(a, bz, st)
     bc.say("*", "HFP validation on %s via hci%d: %s; operator: %s" % (
         addr, bz.hci, ", ".join(procs) if procs else "all procedures", a.operator))
     try:
@@ -732,7 +821,7 @@ def job_hfp_conformance(a, bz):
     meta = {"stamp": stamp, "addr": addr, "hci": bz.hci, "host": socket.gethostname(), "kernel": os.uname().release,
             "started": datetime.datetime.fromtimestamp(t_start, datetime.timezone.utc).isoformat(timespec="seconds"),
             "finished": datetime.datetime.fromtimestamp(t_end, datetime.timezone.utc).isoformat(timespec="seconds"),
-            "duration_s": round(t_end - t_start, 1), "operator": a.operator, "procedures_selected": procs,
+            "duration_s": round(t_end - t_start, 1), "operator": a.operator, "device": device_meta(op), "procedures_selected": procs,
             "ts_documents": conf_ts_import.load_meta(),
             "trace": {"notes": ([st.trace_error] if st.trace_error else [])
                       + (st.recorder.integrity()["notes"] if st.recorder else [])}}
@@ -759,5 +848,6 @@ def add_hfp_parser(sub_fn):
     q.add_argument("--declare", action="append", default=[], metavar="KEY=yes|no",
                    help="DUT profile facts: dut_can_connect, dut_can_disconnect")
     q.add_argument("--no-trace", action="store_true", help="do not record the HCI trace")
+    add_dut_argument(q)
     q.add_argument("--scan", type=int, default=20)
     return q

@@ -83,6 +83,7 @@ ul{margin:6px 0 6px 20px;padding:0}li{margin:3px 0}
 .plain-list{list-style:none;margin:0;padding:0;display:grid;gap:9px;font-size:15px}.plain-list li{display:flex;gap:12px;align-items:baseline}
 .plain-list .chip{min-width:96px;text-align:center}.plain-advice{margin-top:14px;font-size:15px}
 .plain-note{margin-top:10px;font-size:12.5px;color:var(--muted)}
+.obs-title{margin:0 0 10px}.obs-list{margin:0;padding-left:22px;display:grid;gap:7px;font-size:15px;line-height:1.45}
 @media (max-width:980px){.grid-4{grid-template-columns:1fr 1fr}.hero-top{display:block}.brand-logo{margin-top:14px}}
 @media print{body{background:#fff}.shell{max-width:none;padding:0}details.panel>summary::after{display:none}
 .hero,.card,.panel{box-shadow:none}.section,.card,.panel,.chart{break-inside:avoid}.data-table{font-size:10px}thead{display:table-header-group}
@@ -199,19 +200,21 @@ def _panel(title, body, is_open=True):
         " open" if is_open else "", _e(title), body)
 
 
-# ------------------------------------------------------------------ plain-words page (for managers, before any detail)
-PLAIN_LABEL = {"pass": "OK", "fail": "PROBLEM", "warn": "NOT SURE", "na": "NOT CHECKED", "info": "INFO"}
+# ------------------------------------------------------------------ executive summary (first page, before any detail)
+PLAIN_LABEL = {"pass": "PASS", "fail": "FAIL", "warn": "REVIEW", "na": "NOT ASSESSED", "info": "NOTE"}
+SUMMARY_TITLE = "Key observations"
+ADVICE_LABEL = "Recommendation"
+SCOPE_NOTE = ("Scope: BluForge measurements are an engineering pre-assessment performed by Candela Technologies equipment. They do not "
+              "replace Bluetooth SIG qualification. DUT denotes the device under test. Detailed results, test conditions and the "
+              "measurement method are given in the sections that follow.")
 
 
 def plain_html(pl):
-    rows = "".join('<li><span class="chip chip-%s">%s</span><span>%s</span></li>' % (
-        CHIP.get(st, "neutral"), _e(PLAIN_LABEL.get(st, st.upper())), _e(txt)) for st, txt in pl.get("checks", []))
-    return ('<section class="section"><div class="panel plain"><div class="kicker">In plain words</div>'
-            '<div class="plain-head">%s</div><ul class="plain-list">%s</ul>%s%s</div></section>') % (
-        _e(pl["headline"]), rows,
-        ('<div class="plain-advice"><b>What to do: </b>%s</div>' % _e(pl["advice"])) if pl.get("advice") else "",
-        '<div class="plain-note">BluForge is a pre-check: it finds problems early. It does not replace the official Bluetooth '
-        'certification. DUT = device under test: the Bluetooth product being tested. The pages below give the technical detail for engineers.</div>')
+    """The 'Key observations' panel: the summary points as a plain list. No headline, status badges, recommendation or
+    scope line: the verdict bar above already gives the result, and the sections below give the detail."""
+    rows = "".join("<li>%s</li>" % _e(txt) for _st, txt in pl.get("checks", []))
+    return ('<section class="section"><div class="panel plain"><h2 class="obs-title">%s</h2>'
+            '<ul class="obs-list">%s</ul></div></section>') % (_e(SUMMARY_TITLE), rows)
 
 
 # ------------------------------------------------------------------ page
@@ -272,3 +275,17 @@ def render_html(model):
         p.append(_panel(sec["title"], "".join(body), sec.get("open", True)))
     p.append('<div class="footer">%s</div></main></body></html>' % _e(model["footer"]))
     return "".join(p)
+
+
+def device_rows(run):
+    """Set-up rows: what kind of device was tested and how its own actions were started."""
+    d = run.get("device")
+    if not d:                                        # a report.json written before devices were described
+        return [("Person at the device", {"none": "no, so the checks that need one were not run", "gui": "yes",
+                                          "tty": "yes"}.get(run.get("operator"), str(run.get("operator"))))]
+    kind = "development board or prototype (no speaker, microphone or buttons)" if d.get("type") == "board" else "product with speaker and buttons"
+    how = {"person": "by a person at the device, guided step by step", "ssh": "by commands that BluForge ran on the device over SSH",
+           "console": "by commands typed on the device by an engineer",
+           "none": "not performed: automatic checks only"}.get(d.get("control"), str(d.get("control")))
+    return [("Device type", kind), ("Actions of the device", how + ("" if d.get("control") == "none" else
+             ". Every result is taken from the Bluetooth traffic, not from the command or the person"))]

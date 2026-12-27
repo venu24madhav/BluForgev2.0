@@ -14,6 +14,11 @@ import report_series_viz as V
 from report_a2dp import ReportError, _cell, _dict as _dd, _fmt, _list, _num, _safe_name, _stamp, _utc  # noqa: F401
 
 REPORT_VERSION = 1
+REPORT_TITLE = "A2DP Audio Streaming Performance Report"
+
+# Below these, the summary records an observation (they are not acceptance limits and do not change the verdict)
+OBS_DELIVERED_PCT = 95.0        # sustained share of the negotiated codec's maximum rate
+OBS_WORST_INTERVAL_PCT = 80.0   # lowest one-second throughput as % of the run's typical rate
 
 # KPIs that a limit of the A2DP test judges: key -> (threshold name, "max"/"min", criterion text)
 LIMITS = {"delivery_p99_ms": ("max_delay_ms", "max", "99th percentile at most %s ms"),
@@ -22,36 +27,37 @@ LIMITS = {"delivery_p99_ms": ("max_delay_ms", "max", "99th percentile at most %s
           "active_pct": ("min_active_pct", "min", "at least %s %%")}
 
 WHAT = {
-    "connect_ms": "From BluForge's connect request until the device is connected for audio (radio link up and the A2DP connection "
-                  "accepted). Taken with BluForge's own clock; it includes some of BluForge's own Bluetooth stack time, so compare "
-                  "devices on the same BluForge unit.",
-    "ready_ms": "From the connect request until the device's A2DP audio sink is ready to play. Includes BluForge's own audio set-up, "
-                "so compare devices on the same BluForge unit.",
-    "start_answer_ms": "How long the device takes to answer BluForge's request to start the audio stream (AVDTP START).",
-    "first_audio_ms": "From the start request until the device's link has accepted the first audio packet: the whole start of "
-                      "the music. Includes BluForge's own time to send the first packet after the device's answer.",
-    "delivered_pct": "Audio the device's link accepted, as a share of the rate the agreed codec setting sends (SBC runs at a fixed rate). "
-                     "A healthy link is about 100 to 104 %: the count includes about 3 % of packet headers. Clearly below 100 % means the "
-                     "link did not keep up or the stream was paused.",
-    "delivered_kbps": "The raw figure behind the percentage: audio data the device's link accepted per second, averaged over the run (exact "
-                      "byte counts, headers included). It is the codec's rate, not the radio's capacity.",
-    "worst_interval_pct": "The weakest sampling interval, as a share of the normal rate of the run (the stream start-up is left out). "
-                          "Well under 100 % means the device's link could not keep up for a while: an audible risk.",
-    "delivery_p50_ms": "How long a typical audio packet took from being handed to the radio until the device's link accepted it.",
-    "delivery_p99_ms": "The same for the slowest 1 % of packets. A weak receiver, retries or interference show here first.",
-    "jitter_ms": "How much the delivery time changes from one packet to the next, on average.",
-    "disconnects": "Times the link dropped during the stream.",
-    "device_suspends": "Times the device asked to pause the stream (AVDTP SUSPEND) while music was playing.",
-    "radio_drops": "Times the radio had to throw queued audio away because it could not be delivered in time (flush events).",
-    "active_pct": "Share of the run the audio stream was actually running.",
+    "connect_ms": "Time from the BluForge connection request until the DUT is connected for audio (baseband link established and the "
+                  "A2DP connection accepted). Measured on the BluForge host clock; it includes part of the BluForge Bluetooth stack "
+                  "processing time, so compare devices on the same BluForge unit.",
+    "ready_ms": "Time from the connection request until the DUT's A2DP sink is ready to receive audio. Includes the BluForge audio "
+                "pipeline set-up; compare devices on the same BluForge unit.",
+    "start_answer_ms": "Time taken by the DUT to respond to the AVDTP START request.",
+    "first_audio_ms": "Time from the AVDTP START request until the first audio packet is acknowledged by the DUT's link. Includes the "
+                      "BluForge time to send the first packet after the DUT's response.",
+    "delivered_pct": "Audio data acknowledged by the DUT's link, as a percentage of the maximum rate of the negotiated codec "
+                     "configuration. A fully sustained SBC stream measures 100 to 104 % (the count includes approximately 3 % packet "
+                     "headers). Values clearly below 100 % indicate that the source reduced its encoding rate or that the stream stalled.",
+    "delivered_kbps": "Average audio data rate acknowledged by the DUT's link over the run (exact byte counts, packet headers included). "
+                      "This is the codec data rate, not the capacity of the radio link.",
+    "worst_interval_pct": "Lowest one-second throughput as a percentage of the run's typical rate (the stream start-up interval is "
+                          "excluded). Values well below 100 % indicate a period in which the link could not sustain the stream.",
+    "delivery_p50_ms": "Median time from an audio packet being passed to the BluForge controller until the DUT's link acknowledged it.",
+    "delivery_p99_ms": "99th-percentile packet delivery time. Weak reception, retransmissions and interference appear here first.",
+    "jitter_ms": "Mean variation in delivery time between consecutive audio packets.",
+    "disconnects": "Number of link disconnections during streaming.",
+    "device_suspends": "Number of stream suspensions requested by the DUT (AVDTP SUSPEND) during streaming.",
+    "radio_drops": "Number of queued audio packets discarded by the controller because they could not be delivered in time (flush events).",
+    "active_pct": "Percentage of the run during which the audio stream was active.",
 }
 
 NOT_MEASURED = [
-    ("Audio delay a listener hears", "It also includes the device's own buffer, decoder and speaker, which cannot be observed over "
-                                     "Bluetooth. Measuring it needs a microphone at the device's output."),
-    ("Sound quality, dropouts heard", "Needs the device's sound output to be recorded; the radio side only shows the risk "
-                                      "(throughput dips, radio drops, slow packets)."),
-    ("Over-the-air retries", "The radio does not report them to the host; slow packets (99th percentile) are where they show."),
+    ("End-to-end (acoustic) audio latency", "Includes the DUT's internal buffering, decoding and audio output, which cannot be observed "
+                                            "over the Bluetooth link. Measurement requires an acoustic capture at the DUT's output."),
+    ("Perceived audio quality and audible dropouts", "Requires a recording of the DUT's audio output. The link-level measurements indicate "
+                                                     "the risk only (throughput reductions, flushed packets, delayed packets)."),
+    ("Over-the-air retransmissions", "Not reported by the controller to the host; their effect is visible in the 99th-percentile "
+                                     "delivery time."),
 ]
 
 
@@ -117,6 +123,16 @@ def _judge(key, agg_row, T, runs):
     return _cell("pass" if ok else "fail"), crit + " in every run"
 
 
+def _signal_text(src):
+    """The test signal as a customer reads it: never a path on the test unit."""
+    src = str(src or "")
+    if not src:
+        return "Not recorded"
+    if src.startswith("file:"):
+        return "Audio file (%s)" % src.rsplit("/", 1)[-1]
+    return {"tone": "Synthetic tone", "sweep": "Synthetic frequency sweep", "noise": "Synthetic broadband noise"}.get(src, src)
+
+
 def _codec_text(k):
     d = k.get("codec_detail")
     txt = str(k.get("codec") or "not recorded")
@@ -155,23 +171,23 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
     fails = [_explain(str(x)) for x in _list(S.get("fail_reasons"))]
     sub = []
     if not judged:
-        sub.append("no limit was set, so no KPI was judged: the figures are reported for comparison")
+        sub.append("no acceptance limits were configured, so no KPI was assessed; results are reported for reference")
     if other_use:
-        sub.append("something else used the test radio during a run (see Conditions)")
+        sub.append("other activity was detected on the test radio during a run (see Test conditions)")
     if len(codecs) > 1:
-        sub.append("the runs did not all use the same codec (%s)" % ", ".join(codecs))
+        sub.append("not all runs used the same codec (%s)" % ", ".join(codecs))
     if trust:
         verdict = {"level": "invalid", "label": "RESULT NOT VALID",
-                   "detail": "These figures must not be used: " + "; ".join(trust) + ".", "sub": "; ".join(sub)}
+                   "detail": "These results are not valid and must not be used: " + "; ".join(trust) + ".", "sub": "; ".join(sub)}
     elif fails:
         verdict = {"level": "fail", "label": "FAIL", "detail": "; ".join(fails[:3]), "sub": "; ".join(sub)}
     elif n_done < n_req:
-        verdict = {"level": "warn", "label": "INCOMPLETE", "detail": "%d of %d runs completed." % (n_done, n_req), "sub": "; ".join(sub)}
+        verdict = {"level": "warn", "label": "INCOMPLETE", "detail": "%d of %d test runs completed." % (n_done, n_req), "sub": "; ".join(sub)}
     else:
         verdict = {"level": "pass", "label": "PASS",
-                   "detail": ("All %d runs completed and every KPI with a limit (%s) was within it in every run." % (n_done, ", ".join(
-                       K.KPI_BY_KEY[j][2].lower() for j in judged))) if judged else
-                   "All %d runs completed without a failure. No limit was set." % n_done,
+                   "detail": ("All %d test run(s) completed. Every KPI with an acceptance limit (%s) was within its limit in every run." % (
+                       n_done, ", ".join(K.KPI_BY_KEY[j][2].lower() for j in judged))) if judged else
+                   "All %d test run(s) completed without failure. No acceptance limits were configured." % n_done,
                    "sub": "; ".join(sub)}
 
     # ---- in short
@@ -180,7 +196,7 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
     start_txt = ", from a disconnected start every time," if fresh else ""
     parts, missing = [], []
     for key, text in (("connect_ms", "connects in %s"), ("start_answer_ms", "answers a stream start in %s"),
-                      ("first_audio_ms", "first audio accepted %s after the start request"),
+                      ("first_audio_ms", "first audio packet acknowledged %s after the start request"),
                       ("delivery_p50_ms", "audio packets accepted in %s"), ("delivery_p99_ms", "slowest 1 %% of packets in %s"),
                       ("jitter_ms", "jitter %s"), ("worst_interval_pct", "weakest interval at %s of the normal throughput")):
         if (agg.get(key) or {}).get("n"):
@@ -197,17 +213,17 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
             _fmt(sum((k["kpis"].get(x) or 0) for k in runs), 0) for x in ("disconnects", "device_suspends", "radio_drops")),
     ]
 
-    setup = [("Device under test", who),
-             ("Device firmware", S.get("dut_firmware") or "not recorded (enter it on the test page to compare firmware versions)"),
-             ("Distance to the test radio", (_plain(_num(S.get("distance_m"))) + " m") if _num(S.get("distance_m")) is not None else "not recorded"),
-             ("Set-up note", S.get("setup_note") or "-"),
-             ("Codec used", "; ".join(sorted({_codec_text(k) for k in runs})) or "not recorded"),
-             ("Runs", "%d of %d completed, %s each%s" % (n_done, n_req, _fmt(S.get("run_duration_s"), 0, " s"),
-                                                         ", each from a disconnected device" if fresh else
-                                                         "; not every run started from a disconnected device (connection time not measured)")),
-             ("Test signal", str(S.get("source") or "not recorded")),
+    setup = [("Device under test (DUT)", who),
+             ("DUT firmware", S.get("dut_firmware") or "Not recorded"),
+             ("Distance between DUT and test radio", (_plain(_num(S.get("distance_m"))) + " m") if _num(S.get("distance_m")) is not None else "Not recorded"),
+             ("Set-up notes", S.get("setup_note") or "None"),
+             ("Negotiated codec", "; ".join(sorted({_codec_text(k) for k in runs})) or "Not recorded"),
+             ("Test runs", "%d of %d completed, %s each%s" % (n_done, n_req, _fmt(S.get("run_duration_s"), 0, " s"),
+                                                              ", each started from a disconnected state" if fresh else
+                                                              "; not every run started from a disconnected state (connection time not measured)")),
+             ("Test signal", _signal_text(S.get("source"))),
              ("Test radio", "hci%s%s" % (S.get("hci", "?"), (" (%s)" % _dd(S.get("radio")).get("addr")) if _dd(S.get("radio")).get("addr") else "")),
-             ("BluForge unit", "%s, BluForge %s" % (S.get("host", "not recorded"), S.get("tool_version", "?"))),
+             ("Test system", "%s, BluForge %s" % (S.get("host", "not recorded"), S.get("tool_version", "?"))),
              ("Started", _utc(S.get("started_at"))), ("Finished", _utc(S.get("finished_at")))]
 
     # ---- KPI table
@@ -220,7 +236,7 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
                 krows.append({"group": "3. " + K.GROUPS[3]})
                 krows.append([{"text": "Codec agreed", "bold": True}, {"text": " / ".join(codecs) or "n/a"}, {"text": "; ".join(sorted({_codec_text(k) for k in runs})) or "n/a"},
                               {"text": str(n_done)}, {"text": "-"}, _cell("info"),
-                              {"text": "What the device agreed to: the codec and its quality setting. Higher bitpool / bitrate means better sound and more data to carry."}])
+                              {"text": "Codec configuration accepted by the DUT. A higher bitpool or bitrate provides higher audio quality at a higher data rate."}])
             krows.append({"group": "%d. %s" % (group, K.GROUPS[group])})
             last_group = group
         a = agg.get(key) or {}
@@ -261,30 +277,40 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
     cond = []
     rssi_mins = [k["conditions"]["rssi_min"] for k in runs if k["conditions"]["rssi_min"] is not None]
     afh_mins = [k["conditions"]["afh_channels_min"] for k in runs if k["conditions"]["afh_channels_min"] is not None]
-    cond.append([{"text": "Nothing else used the test radio", "bold": True},
-                 {"text": "None of the runs saw an LE scan, advertising, a connection attempt or an inquiry on the test radio." if not other_use
+    cond.append([{"text": "Test radio dedicated to the test", "bold": True},
+                 {"text": "No LE scanning, advertising, connection attempt or inquiry was detected on the test radio in any run." if not other_use
                   else "; ".join(other_use)}, _cell("pass" if not other_use else "warn")])
-    cond.append([{"text": "Same codec in every run", "bold": True}, {"text": ", ".join(codecs) or "n/a"},
+    cond.append([{"text": "Codec consistent across runs", "bold": True}, {"text": ", ".join(codecs) or "n/a"},
                  _cell("pass" if len(codecs) == 1 else "warn")])
-    cond.append([{"text": "Signal at the device", "bold": True},
-                 {"text": ("Lowest RSSI offset per run: %s dB (0 = inside the radio's normal receive range, below 0 = weaker; not dBm)."
-                           % ", ".join(_fmt(x, 0) for x in rssi_mins)) if rssi_mins else "not recorded"},
+    cond.append([{"text": "Received signal strength", "bold": True},
+                 {"text": ("Lowest RSSI offset per run: %s dB (0 = within the controller's golden receive range; negative = weaker "
+                           "signal; not an absolute dBm value)." % ", ".join(_fmt(x, 0) for x in rssi_mins)) if rssi_mins else "Not recorded"},
                  _cell("info" if not rssi_mins or min(rssi_mins) >= 0 else "warn")])
-    cond.append([{"text": "Radio channels in use", "bold": True},
-                 {"text": ("Fewest Bluetooth channels in use per run: %s of 79.%s" % (", ".join(_fmt(x, 0) for x in afh_mins),
-                           " 20 is the fewest the radio may use: the 2.4 GHz band was busy, which slows delivery for any device. Compare devices "
-                           "in the same conditions." if min(afh_mins) <= 20 else " The radio could avoid busy channels without running short."))
-                          if afh_mins else "not recorded"},
+    cond.append([{"text": "Channel availability (AFH)", "bold": True},
+                 {"text": ("Minimum number of Bluetooth channels in use per run: %s of 79.%s" % (", ".join(_fmt(x, 0) for x in afh_mins),
+                           " 20 is the minimum permitted by adaptive frequency hopping, indicating a congested 2.4 GHz band, which "
+                           "increases delivery time for any device. Compare devices only under equivalent conditions." if min(afh_mins) <= 20
+                           else " Sufficient channels remained available after excluding congested channels."))
+                          if afh_mins else "Not recorded"},
                  _cell("info" if not afh_mins or min(afh_mins) > 20 else "warn")])
-    cond.append([{"text": "Distance recorded", "bold": True},
-                 {"text": "yes" if _num(S.get("distance_m")) is not None else "no: results from different distances cannot be compared"},
+    cond.append([{"text": "Test distance recorded", "bold": True},
+                 {"text": "Yes" if _num(S.get("distance_m")) is not None else "No. Results obtained at different distances are not comparable."},
                  _cell("pass" if _num(S.get("distance_m")) is not None else "warn")])
+    xr = [_dd(r.get("summary")) for r in _list(doc.get("runs")) if isinstance(r, dict) and isinstance(r.get("summary"), dict)]
+    xv = [_num(x.get("xruns")) if x.get("xruns_measured") else None for x in xr]
+    xl = _num(T.get("max_xruns"))
+    known = bool(xv) and None not in xv
+    cond.append([{"text": "Audio supply from BluForge", "bold": True},
+                 {"text": ("Audio underruns on the test unit per run: %s%s. An underrun is a short gap in the audio that BluForge itself sent." % (
+                     ", ".join(_fmt(x, 0) for x in xv), " (limit set for this test: %s per run)" % _plain(xl) if xl is not None else "")) if known else
+                  "Underruns on the test unit could not be counted in every run."},
+                 _cell("nm") if not known else _cell("pass" if not any(xv) else "fail" if xl is not None and max(xv) > xl else "warn")])
     checks = [
-        [{"text": "Measurement trustworthy in every run", "bold": True},
-         {"text": "Complete radio capture and kernel timestamps in every run." if not [t for t in trust if t.startswith("run ")] else
+        [{"text": "Measurement integrity", "bold": True},
+         {"text": "Complete HCI capture with kernel timestamps in every run." if not [t for t in trust if t.startswith("run ")] else
           "; ".join(t for t in trust if t.startswith("run "))}, _cell("pass" if not [t for t in trust if t.startswith("run ")] else "fail")],
-        [{"text": "KPIs agree with the run data", "bold": True},
-         {"text": "Every KPI was worked out again from the stored data of each run and agrees with the stored value." if not mismatch else
+        [{"text": "KPI recomputation", "bold": True},
+         {"text": "Every KPI was independently recomputed from the stored data of each run and matches the recorded value." if not mismatch else
           "Differ for: " + ", ".join(mismatch[:8])}, _cell("pass" if not mismatch else "fail")],
     ]
 
@@ -305,39 +331,44 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
         row.append(_cell("nm", "n/m") if a is None else _cell("pass" if a >= 95 else "warn", _fmt(a, 1, " %")))
         stab_rows.append(row)
     stability = {"title": "Stability", "blocks": [
-        {"type": "para", "text": "Counts per run. Green = none, amber = at least one (or the stream active less than 95 % of the time)."},
-        {"type": "table", "columns": [("Run", 1.2, "l"), ("Disconnects", 1.6, "c"), ("Pauses asked for by the DUT", 2.4, "c"),
-                                      ("Audio dropped by the radio", 2.4, "c"), ("Stream active", 1.6, "c")],
+        {"type": "para", "text": "Event counts per run. Green: no events. Amber: one or more events, or the stream active for less than 95 % of the run."},
+        {"type": "table", "columns": [("Run", 1.2, "l"), ("Disconnects", 1.6, "c"), ("Suspensions requested by DUT", 2.4, "c"),
+                                      ("Flushed audio packets", 2.4, "c"), ("Stream active", 1.6, "c")],
          "rows": stab_rows or [["", "no runs", "", "", ""]], "size": 8.0}]}
     sections = viz + [stability,
         {"title": "Test set-up", "blocks": [{"type": "kv", "rows": setup}]},
-        {"title": "Performance measurements (BluForge-defined, median of the runs)", "blocks": [
-            {"type": "para", "text": "These KPIs are defined by BluForge and measured from its side of the link: they are not Bluetooth SIG test cases and have no SIG pass limit (protocol checks against SIG test-case IDs are made by the separate Conformance run). Median = the middle run. Range = the best and worst run: a narrow range means the result repeats. A KPI with a "
-                                     "limit is judged on its worst run."},
+        {"title": "Performance KPIs (median of runs)", "blocks": [
+            {"type": "para", "text": "These KPIs are defined by BluForge and measured at the BluForge side of the link. They are not Bluetooth SIG "
+                                     "test cases and carry no SIG pass limit; protocol conformance against SIG test-case IDs is assessed in the "
+                                     "separate Conformance report. Median: middle value across runs. Range: best and worst run; a narrow range "
+                                     "indicates a repeatable result. A KPI with an acceptance limit is assessed on its worst run. "
+                                     "Acceptance limits are the ones set in BluForge for this test."},
             {"type": "table", "columns": kcols, "rows": krows, "size": 7.4}]},
-        {"title": "Every run", "blocks": [
-            {"type": "para", "text": "Start = the device answers START; 1st audio = first audio accepted; Median and p99 = packet delivery time; "
-                                     "Dip = weakest interval as % of the normal throughput; Disc. = disconnects; Pauses = asked for by the device; "
-                                     "RSSI = lowest offset (dB); Chan. = fewest radio channels in use. n/m = not measured in that run (the reason is in the KPI table)."},
+        {"title": "Per-run results", "blocks": [
+            {"type": "para", "text": "Start: DUT response to AVDTP START. 1st audio: first audio packet acknowledged. Median, p99: packet "
+                                     "delivery time. Dip: lowest one-second throughput as % of the run's typical rate. Disc.: disconnects. "
+                                     "Pauses: suspensions requested by the DUT. RSSI: lowest RSSI offset (dB). Chan.: minimum AFH channels in "
+                                     "use. n/m: not measured in that run (reason given in the KPI table)."},
             {"type": "table", "columns": pcols, "rows": prow or [["", "no runs"] + [""] * 11], "size": 7.0}]},
-        {"title": "Conditions", "blocks": [
-            {"type": "para", "text": "These do not grade the device. They say whether the runs were made in conditions that make the figures "
-                                     "comparable with another device or another firmware."},
+        {"title": "Test conditions", "blocks": [
+            {"type": "para", "text": "Test conditions do not grade the DUT. They indicate whether the runs were performed under conditions "
+                                     "that allow comparison with another device or firmware version."},
             {"type": "table", "columns": [("Condition", 3.2, "l"), ("Detail", 9.2, "l"), ("Status", 1.8, "c")], "rows": cond, "size": 7.6}]},
-        {"title": "Checks on this report", "blocks": [
+        {"title": "Data integrity checks", "blocks": [
             {"type": "table", "columns": [("Check", 3.2, "l"), ("Detail", 9.2, "l"), ("Status", 1.8, "c")], "rows": checks, "size": 7.6}]},
-        {"title": "Not measured by BluForge", "blocks": [
-            {"type": "table", "columns": [("Item", 3.2, "l"), ("Why", 11.0, "l")], "rows": NOT_MEASURED, "size": 7.6}]},
-        {"title": "How the KPIs are measured", "blocks": [{"type": "bullets", "items": [
-            "Stream start, throughput, delivery time, jitter and stability come from the Bluetooth messages between BluForge's test "
-            "radio and the device, time-stamped by the Linux kernel (HCI monitor), and from exact byte counts. Connection time and "
-            "ready to play are taken with BluForge's own clock around its connect request. Nothing is estimated: what could not be "
-            "observed is marked not measured.",
-            "Times are accurate to about 1 ms. 'Accepted by the device's link' means the test radio reported the packet as delivered.",
-            "Each run starts from a disconnected device, so connection, set-up and stream start are measured every time." if fresh else
-            "Not every run of this series started from a disconnected device, so connection time is not measured for all of them.",
-            "To check a firmware change, test the old and the new firmware in the same place and distance, then compare the two reports: "
-            "BluForge calls a change only when every run of one is better than every run of the other.",
+        {"title": "Outside the scope of this test", "blocks": [
+            {"type": "table", "columns": [("Item", 3.2, "l"), ("Reason", 11.0, "l")], "rows": NOT_MEASURED, "size": 7.6}]},
+        {"title": "Measurement method", "blocks": [{"type": "bullets", "items": [
+            "Stream start, throughput, delivery time, jitter and stability are derived from the HCI traffic between the BluForge test "
+            "radio and the DUT, time-stamped by the Linux kernel (HCI monitor), and from exact byte counts. Connection time and time to "
+            "streaming-ready are measured on the BluForge host clock around the connection request. No value is estimated; any quantity "
+            "that could not be observed is reported as not measured.",
+            "Timing resolution is approximately 1 ms. 'Acknowledged by the DUT's link' means the test controller reported the packet as "
+            "delivered (HCI Number of Completed Packets).",
+            "Each run starts from a disconnected state, so connection, set-up and stream start are measured in every run." if fresh else
+            "Not every run in this series started from a disconnected state; connection time is therefore not measured for all runs.",
+            "To evaluate a firmware change, test both firmware versions at the same location and distance and compare the two reports. "
+            "BluForge reports a change only when every run of one series is better than every run of the other.",
         ]}]},
     ]
     jhash = hashlib.sha256(json_bytes if isinstance(json_bytes, (bytes, bytearray)) else str(json_bytes).encode()).hexdigest()
@@ -347,7 +378,7 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
         if meta.get("file"):
             src_rows.append(("Run %s file" % meta.get("index"), "%s (SHA-256 %s)" % (meta["file"], meta.get("json_sha256") or "not recorded")))
     src_rows.append(("Report generated", now.strftime("%Y-%m-%d %H:%M:%S UTC") + " (customer A2DP report %d, KPI set %s)" % (REPORT_VERSION, S.get("kpi_version", "?"))))
-    sections.append({"title": "Source files", "blocks": [{"type": "kv", "rows": src_rows}]})
+    sections.append({"title": "Traceability", "blocks": [{"type": "kv", "rows": src_rows}]})
 
     fw = S.get("dut_firmware")
     plain = plain_a2dp(verdict, agg, runs, n_done, n_req, codecs,
@@ -356,11 +387,11 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
                        sum(int((ph or {}).get("failed_pages") or 0) for ph in phases_by_run.values()))
     return {
         "plain": plain,
-        "kind": "a2dp_series", "title": "Music playback test report (A2DP)",
-        "subtitle": who + ((" - firmware %s" % fw) if fw else ""),
+        "kind": "a2dp_series", "title": REPORT_TITLE,
+        "subtitle": "Device under test: " + who + (("  |  Firmware %s" % fw) if fw else ""),
         "verdict": verdict,
         "filename": "BluForge_A2DP_%s_%s" % (_safe_name((name or addr) + (("_" + fw) if fw else "")), _stamp(S.get("started_at"))),
-        "footer": "BluForge %s | Music playback test report (A2DP) | %s" % (S.get("tool_version", "?"), who),
+        "footer": "BluForge %s | %s | %s | Candela Technologies" % (S.get("tool_version", "?"), REPORT_TITLE, who),
         "facts": [("Runs", "%d of %d" % (n_done, n_req)), ("Codec", ", ".join(codecs) or "n/a"), ("Firmware", fw or "not recorded"),
                   ("Started", _utc(S.get("started_at")))],
         "sections": sections,
@@ -371,14 +402,15 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
 
 
 # ------------------------------------------------------------------ before / after
-PLAIN_ERRORS = (("page-timeout", "page timeout: the DUT did not respond to BluForge's connection request within the page timeout (5.12 s, the Linux default that BluForge's radios use)"),
+PLAIN_ERRORS = (("page-timeout", "page timeout: the DUT did not respond to the BluForge connection request within the page timeout (5.12 s, the Linux default used by the BluForge radios)"),
                 ("connection-refused", "the DUT refused the connection"),
-                ("no A2DP profile for codec", "the DUT does not offer the sound format that was asked for"),
-                ("Host is down", "the DUT did not answer (switched off, out of range or connected to another device?)"))
+                ("no A2DP profile for codec", "the audio system of the test unit did not offer the requested codec for this DUT; this does not show "
+                                             "whether the DUT supports the codec"),
+                ("Host is down", "the DUT did not respond (powered off, out of range, or connected to another device)"))
 
 
 def _explain(reason):
-    """A failure reason as stored, with the meaning of a Bluetooth error code added in plain words."""
+    """A failure reason as stored, with the meaning of a Bluetooth error code added."""
     for key, txt in PLAIN_ERRORS:
         if key.lower() in reason.lower():
             return "%s (%s)" % (reason, txt)
@@ -389,55 +421,94 @@ def plain_error(err):
     for key, txt in PLAIN_ERRORS:
         if key.lower() in err.lower():
             return txt
-    return "it stopped with: " + err
+    return "terminated with: " + err
+
+
+def _secs(ms):
+    return ("%.1f s" % (ms / 1000.0)) if ms >= 1000 else "%d ms" % round(ms)
+
+
+def observations(agg, runs, codecs):
+    """Measured conditions worth a reader's attention although no acceptance limit was exceeded: (status, sentence)."""
+    med = lambda key: (agg.get(key) or {}).get("median") if (agg.get(key) or {}).get("n") else None  # noqa: E731
+    out = []
+    dp = med("delivered_pct")
+    if dp is not None and dp < OBS_DELIVERED_PCT:
+        out.append(("warn", "Sustained audio data rate: %.1f %% of the maximum rate of the negotiated %s configuration (a fully "
+                            "sustained stream measures 100 to 104 %%). The source reduced its encoding rate, or the stream stalled, "
+                            "during the run." % (dp, ", ".join(codecs) or "codec")))
+    wk = med("worst_interval_pct")
+    if wk is not None and wk < OBS_WORST_INTERVAL_PCT:
+        out.append(("warn", "Minimum one-second throughput: %.1f %% of the run's typical rate, indicating at least one period in "
+                            "which the link did not sustain the stream." % wk))
+    rssi = [k["conditions"].get("rssi_min") for k in runs if k["conditions"].get("rssi_min") is not None]
+    if rssi and min(rssi) < 0:
+        out.append(("warn", "Received signal strength was below the controller's golden receive range (lowest RSSI offset %d dB)."
+                    % min(rssi)))
+    afh = [k["conditions"].get("afh_channels_min") for k in runs if k["conditions"].get("afh_channels_min") is not None]
+    if afh and min(afh) <= 20:
+        out.append(("warn", "The 2.4 GHz band was congested: adaptive frequency hopping reduced the channel map to %d of 79 channels."
+                    % min(afh)))
+    return out
 
 
 def plain_a2dp(verdict, agg, runs, n_done, n_req, codecs, splits=(), errors=(), missed_pages=0):
-    """The first page for a manager: does music play well on this DUT, in everyday words."""
+    """The executive summary: overall outcome, the main measured facts, observations and a recommendation, in formal wording."""
     med = lambda key: (agg.get(key) or {}).get("median") if (agg.get(key) or {}).get("n") else None  # noqa: E731
     checks = [("pass" if n_done == n_req and n_done else "fail",
-               "It connected and played music in %d of %d tries." % (n_done, n_req))]
+               "Connection and audio streaming were established in %d of %d test run(s)." % (n_done, n_req))]
     for idx, err in errors:
-        checks.append(("fail", "Try %s did not play: %s." % (idx, plain_error(err))))
+        checks.append(("fail", "Run %s: audio streaming could not be established; %s." % (idx, plain_error(err))))
     ready = med("ready_ms")
     if ready is not None:
-        txt = "It was ready to play %s after BluForge started connecting (middle of the runs)." % (
-            ("%.1f s" % (ready / 1000.0)) if ready >= 1000 else "%d ms" % ready)
+        txt = "Median time from connection request to streaming-ready state: %s." % _secs(ready)
         sp_ok = [sp for sp in splits if sp]
         if sp_ok:
             ans = sorted(sp[0] for sp in sp_ok)
             tot = sorted(sum(sp) for sp in sp_ok)
             a_, t_ = ans[len(ans) // 2], tot[len(tot) // 2]
-            txt += (" %s paging, the time the DUT took to answer BluForge's connection request: %.1f s of %.1f s%s. How often "
-                    "the DUT listens for connection requests (its page-scan interval) is set by the DUT, not by BluForge." % ("Most of it is" if a_ > t_ / 2 else "Part of it is", a_ / 1000.0, t_ / 1000.0,
-                                                    "" if len(sp_ok) > 1 else " in the one run where it was measured"))
+            txt += (" Paging (the DUT's response to the connection request) accounted for %.1f s of %.1f s%s; its duration is "
+                    "governed by the DUT's page-scan interval." % (a_ / 1000.0, t_ / 1000.0,
+                                                                   "" if len(sp_ok) > 1 else " in the run in which it was measured"))
             if missed_pages:
-                txt += (" In total %d connection request(s) got no answer within the page timeout (5.12 s each) before the DUT "
-                        "answered one; that waiting is included." % missed_pages)
+                txt += (" %d connection request(s) received no response within the page timeout (5.12 s each) before the DUT "
+                        "responded; this time is included." % missed_pages)
         checks.append(("info", txt))
     tot = [sum((k["kpis"].get(x) or 0) for k in runs) for x in ("disconnects", "device_suspends", "radio_drops")]
     if tot[0]:
-        # a disconnection during the music fails the run (the test allows none): say so plainly, never "not sure"
-        checks.append(("fail", "The DUT disconnected %d time(s) while music was playing; the music stopped there." % tot[0]))
+        # a disconnection during streaming fails the run (the test allows none)
+        checks.append(("fail", "The link disconnected %d time(s) during streaming; audio was interrupted at each disconnection." % tot[0]))
     if tot[1] or tot[2]:
-        checks.append(("warn", "Interruptions seen: %d pause(s) asked for by the DUT, %d lost sound packet(s)." % (tot[1], tot[2])))
-    if not any(tot):
-        checks.append(("pass", "No drop-outs: the music never stopped or disconnected."))
+        checks.append(("warn", "Stream interruptions recorded: %d suspension(s) requested by the DUT and %d flushed audio packet(s)."
+                       % (tot[1], tot[2])))
+    if runs and not any(tot):
+        checks.append(("pass", "No disconnections, stream suspensions or flushed audio packets were recorded."))
     p50, p99 = med("delivery_p50_ms"), med("delivery_p99_ms")
     if p50 is not None and p99 is not None:
-        checks.append(("info", "Sound reached the DUT in about %d ms; even the slowest pieces took %d ms." % (round(p50), round(p99))))
+        checks.append(("info", "Audio packet delivery time: median %s, 99th percentile %s (delivery to the DUT's radio; excludes the "
+                               "DUT's internal audio latency)." % (_secs(p50), _secs(p99))))
     if codecs:
-        checks.append(("info", "Sound format used: %s." % ", ".join("SBC (the standard Bluetooth format)" if c == "SBC" else
-                                                                    "AAC (higher quality)" if c == "AAC" else c for c in codecs)))
+        cd = sorted({_codec_text(k) for k in runs})
+        checks.append(("info", "Negotiated codec: %s." % ("; ".join(cd) if cd else ", ".join(codecs))))
+    obs = observations(agg, runs, codecs)
+    checks += obs
     lv = verdict["level"]
     if lv == "invalid":
-        head, adv = "This test result cannot be trusted, so it says nothing about the DUT.", "Run the test again. " + verdict["detail"]
+        head, adv = ("The measurement is not valid; no conclusion can be drawn about the DUT.",
+                     "Repeat the test. " + verdict["detail"])
     elif lv == "fail":
-        head, adv = "Music playback has a problem on this DUT.", "Look at the items above, then send this report to the DUT maker."
+        head, adv = ("The DUT did not meet one or more acceptance criteria.",
+                     "Review the failed criteria in the detailed results below and provide this report to the device manufacturer.")
+    elif lv == "pass" and obs:
+        head, adv = ("The DUT met all configured acceptance criteria. %d observation(s) recorded during the test require review."
+                     % len(obs),
+                     "Review the observations above. Before comparing this result with another device or firmware version, repeat the "
+                     "test at a recorded distance under controlled RF conditions.")
     elif lv == "pass":
-        head, adv = "Music plays well on this DUT.", "Nothing to fix."
+        head, adv = "The DUT met all configured acceptance criteria.", "No corrective action is required."
     else:
-        head, adv = "Music plays on this DUT, but the test did not finish every run.", "Run the test again."
+        head, adv = ("The test series did not complete; the results are partial.",
+                     "Repeat the test series to obtain results for all runs.")
     return {"headline": head, "checks": checks, "advice": adv}
 
 

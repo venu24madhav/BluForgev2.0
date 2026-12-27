@@ -29,7 +29,7 @@ class Hfp(unittest.TestCase):
         h = body.decode()
         self.assertIn("All 1 HFP test case that were run passed", h)
         self.assertIn("1 check could not be run", h)
-        self.assertIn("In plain words", h)
+        self.assertIn("Key observations", h)
         self.assertIn("HTWS006", h)
         self.assertIn("RING sent 2 times", h)
         self.assertTrue(name.startswith("BluForge_HFP_HTWS006_20261209T133327Z"))
@@ -62,15 +62,19 @@ class Plain(unittest.TestCase):
                   operator={"present": True, "prompts": [{"id": "p1", "text": "Is it ringing?", "answer": "ringing"},
                                                          {"id": "p2", "text": "Do you hear a tone?", "answer": "yes"}]})
         h = bluforge_report.make(raw, fmt="html")[0].decode()
-        for line in ("Phone calls work on this DUT.", "It rang when a call came in.", "Pressing its button answered the call.",
-                     "could hear the call sound", "HD voice", "Nothing to fix."):
+        for line in ("It rang when a call came in.", "Pressing its button answered the call.",
+                     "could hear the call sound", "HD voice"):
             self.assertIn(line, h)
-        self.assertNotIn("PROBLEM</span>", h)
+        self.assertIn("Key observations", h)
+        for gone in ("Phone calls work on this DUT.", "Nothing to fix.", "In plain words", "pre-check"):   # no headline, advice or scope line
+            self.assertNotIn(gone, h)
+        self.assertNotIn("FAIL</span>", h)
         self.assertTrue(bluforge_report.make(raw, fmt="pdf")[0].startswith(b"%PDF"))
 
-    def test_pass_with_a_problem_line_never_says_nothing_to_fix(self):
+    def test_the_observations_panel_has_no_headline_or_advice(self):
         h = bluforge_report.make(hfp([TC("A", "PASS")]), fmt="html")[0].decode()
-        self.assertIn("one point to look at", h)
+        self.assertIn("Key observations", h)
+        self.assertNotIn("one point to look at", h)
         self.assertNotIn("Nothing to fix", h)
 
 

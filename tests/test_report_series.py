@@ -73,7 +73,7 @@ class SeriesReport(unittest.TestCase):
     def test_a_limit_is_judged_on_the_worst_run(self):
         doc = _with_p99(self.doc, [18.0, 30.0, 19.0])
         m = RS.build(_bytes(doc))
-        kpis = [s for s in m["sections"] if s["title"].startswith("Performance measurements")][0]
+        kpis = [s for s in m["sections"] if s["title"].startswith("Performance KPIs")][0]
         row = [r for r in kpis["blocks"][1]["rows"] if isinstance(r, list) and r[0]["text"].startswith("Packet delivery time, 99th")][0]
         self.assertEqual(row[5]["status"], "fail")
         self.assertEqual(row[1]["text"], "19.0 ms")                    # the median looks fine; the worst run does not
@@ -98,27 +98,27 @@ class SeriesReport(unittest.TestCase):
         doc["summary"]["thresholds"]["min_active_pct"] = None
         doc["summary"]["thresholds"]["max_disconnects"] = None
         m = RS.build(_bytes(doc))
-        self.assertIn("no limit was set", m["verdict"]["sub"])
+        self.assertIn("no acceptance limits were configured", m["verdict"]["sub"])
 
     def test_a_disconnection_is_a_problem_on_the_plain_page(self):
         doc = copy.deepcopy(self.doc)
         doc["runs"][0]["summary"]["disconnects"] = 1
         m = RS.build(_bytes(_restore(doc)))
         checks = m["plain"]["checks"]
-        self.assertIn(("fail", "The DUT disconnected 1 time(s) while music was playing; the music stopped there."),
+        self.assertIn(("fail", "The link disconnected 1 time(s) during streaming; audio was interrupted at each disconnection."),
                       [tuple(c) for c in checks])
         self.assertNotIn("No drop-outs", json.dumps(checks))
-        self.assertIn("covers only the part before the disconnection", _texts(m))
+        self.assertIn("covers only the period before the disconnection", _texts(m))
         clean = json.dumps(RS.build(_bytes(self.doc))["plain"]["checks"])
-        self.assertIn("No drop-outs", clean)
+        self.assertIn("No disconnections, stream suspensions or flushed audio packets", clean)
 
     def test_a_disconnected_start_is_claimed_only_when_every_run_connected_afresh(self):
-        self.assertIn("Every run started from a disconnected DUT", _texts(RS.build(_bytes(self.doc))))
+        self.assertIn("Each run started from a disconnected state", _texts(RS.build(_bytes(self.doc))))
         doc = copy.deepcopy(self.doc)
         doc["runs"][1]["summary"]["connect_ms"] = None                      # this run found the device already connected
         t = _texts(RS.build(_bytes(_restore(doc))))
-        self.assertNotIn("Every run started from a disconnected DUT", t)
-        self.assertIn("not every run started from a disconnected device", t)
+        self.assertNotIn("Each run started from a disconnected state", t)
+        self.assertIn("not every run started from a disconnected state", t)
 
     def test_a_series_that_stopped_early_is_incomplete(self):
         doc = copy.deepcopy(self.doc)
@@ -235,7 +235,7 @@ class CompareRoute(unittest.TestCase):
     def test_the_series_report_route(self):
         st, _hdr, body = self.s.req("GET", "/api/classic/report/%s.html" % self.A)
         self.assertEqual(st, 200)
-        self.assertIn(b"Music playback test report (A2DP)", body)
+        self.assertIn(b"A2DP Audio Performance Report", body)
 
     def test_unknown_and_unsafe_names(self):
         self.assertEqual(self.s.req("GET", "/api/classic/compare/%s/nope.html" % self.A)[0], 404)

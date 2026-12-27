@@ -45,3 +45,6 @@ Thumbs.db
 *.key
 id_rsa*
 *.token
+
+# ---- the SSH key this unit uses on devices under test (dut_control.py)
+keys/

@@ -16,9 +16,11 @@ only the IDs.
 """
 import conf_catalog as a2dp_cat
 import conf_runner as cr
+import dut_control
 import conf_sdp
 import hfp_ag
 import hfp_at
+import hfp_voice
 
 PASS, FAIL, INCONC, NA, NOT_RUN, ERROR = cr.PASS, cr.FAIL, cr.INCONC, cr.NA, cr.NOT_RUN, cr.ERROR
 chk, verdict_of, Skip, StationError, Operator = cr.chk, cr.verdict_of, cr.Skip, cr.StationError, cr.Operator
@@ -60,6 +62,7 @@ S_ANSWER = SPEC + " section 4.13.2"
 S_ANSWER_AG = SPEC + " section 4.13.3"
 S_REJECT = SPEC + " section 4.14"
 S_TERMINATE = SPEC + " section 4.15"
+S_OUTGOING = SPEC + " section 4.16"
 S_REDIAL = SPEC + " section 4.20"
 S_CLIP = SPEC + " section 4.23"
 S_VOLUME = SPEC + " section 4.29"
@@ -118,9 +121,9 @@ PROCEDURES = {
                    "and in range."},
     "call_by_ag": {
         "title": "Call handled by the phone", "automation": "auto", "spec": S_ANSWER + ", " + S_TERMINATE,
-        "summary": "Two incoming calls handled on the phone: the first is rejected on the phone while it rings, the second "
-                   "is answered on the phone (+CIEV callsetup, RING, +CLIP when the HF enabled caller ID, call active with "
-                   "audio) and later ended by the phone. The HF must accept every change and keep the connection."},
+        "summary": "Three calls handled on the phone: the first stops ringing before anyone answers, the second is answered "
+                   "on the phone (+CIEV callsetup, RING, +CLIP when the HF enabled caller ID, call active with audio) and ended "
+                   "there, the third is dialled on the phone. The HF must accept every change and keep the connection."},
     "incoming_answer": {
         "title": "Incoming call answered and ended on the device", "automation": "assisted",
         "spec": S_ANSWER + ", " + S_TERMINATE,
@@ -133,6 +136,11 @@ PROCEDURES = {
         "title": "Last number redial from the device", "automation": "assisted", "spec": S_REDIAL,
         "summary": "A person makes the DUT redial the last number (usually a double press of the call button): it must send "
                    "AT+BLDN. BluForge reports the call (dialling, alerting, active) and ends it."},
+    "other_phones": {
+        "title": "Connection with other kinds of phone", "automation": "auto", "spec": S_SLC + ", " + S_CODEC,
+        "summary": "BluForge connects again as other phones: an older one without codec negotiation (the call audio is then set "
+                   "up without it), one without HF indicators (the HF must send no AT+BIND), and a future one with reserved "
+                   "feature bits set and unknown messages. The HF must connect to each and keep the connection."},
     "slc_release_tester": {
         "title": "Service level connection released by the tester", "automation": "auto", "spec": S_SLC_REL,
         "summary": "BluForge closes the RFCOMM channel; the release must complete cleanly."},
@@ -149,7 +157,7 @@ PROCEDURES = {
                    "required terminators). Vendor-specific commands are listed, not judged."},
 }
 ORDER = ["sdp_record", "slc_tester", "audio_cvsd", "audio_msbc", "audio_lc3swb", "volume", "indicators", "call_by_ag",
-         "incoming_answer", "incoming_reject", "outgoing_redial", "slc_release_tester", "slc_dut_connect",
+         "incoming_answer", "incoming_reject", "outgoing_redial", "other_phones", "slc_release_tester", "slc_dut_connect",
          "slc_dut_release", "at_syntax"]
 assert set(ORDER) == set(PROCEDURES)
 AUDIO_PROCS = {"audio_cvsd": 1, "audio_msbc": 2, "audio_lc3swb": 3}
@@ -259,6 +267,21 @@ _COVERED = {
                            "the audio at the device is not confirmed"),
     "HFP/HF/TCA/BV-02-C": ("call_by_ag", ("tester", "END"), "exact", "partial",
                            "the HF side has no message to check; the connection staying up is checked"),
+    "HFP/HF/TCA/BV-03-C": ("call_by_ag", ("tester", "END"), "exact", "partial",
+                           "to the HF the other party ending the call looks the same as the phone ending it"),
+    "HFP/HF/CIT/BV-01-C": ("call_by_ag", ("tester", "AG_REJECT"), "exact", "partial",
+                           "the call stops ringing before it is answered; that the device stops alerting is not confirmed"),
+    "HFP/HF/CLI/BV-01-C": ("call_by_ag", ("tester", "CLIP"), "exact", "full", ""),
+    "HFP/HF/OCA/BV-01-C": ("call_by_ag", ("tester", "AG_DIAL"), "exact", "partial",
+                           "the audio at the device is not confirmed"),
+    "HFP/HF/SLC/BV-08-C": ("other_phones", ("tester", "OTHER:nocodec"), "exact", "full", ""),
+    "HFP/HF/ACC/BV-05-C": ("other_phones", ("tester", "OTHER:legacyaudio"), "exact", "partial",
+                           "the audio at the device is not confirmed"),
+    "HFP/HF/SLC/BV-10-C": ("other_phones", ("tester", "OTHER:noind"), "exact", "full", ""),
+    "HFP/HF/SLC/BI-01-C": ("other_phones", ("tester", "OTHER:rfu"), "exact", "partial",
+                           "the connection is opened by the tester instead of the HF"),
+    "HFP/HF/HFI/BI-01-C": ("other_phones", ("tester", "OTHER:unknown"), "exact", "partial",
+                           "only that the HF keeps the connection; what it shows its user is not visible to BluForge"),
     "HFP/HF/ICA/BV-04-C": ("incoming_answer", ("dut", "ATA"), "exact", "full", ""),
     "HFP/HF/TCA/BV-01-C": ("incoming_answer", ("dut", "CHUP"), "exact", "full", ""),
     "HFP/HF/ICR/BV-01-C": ("incoming_reject", ("dut", "REJECT"), "exact", "full", ""),
@@ -266,18 +289,18 @@ _COVERED = {
 }
 # evidence that exists only if the device chooses to do it, or a variant the device may not have
 _VARIANT = {"SDP:v1.7", "SDP:v1.8", "SDP:v1.9", "SDP:v1.10", "SDP:wbs", "SDP:swb", "SLC:3way", "SLC:no3way",
-            "SLC:codec", "SLC:hfind", "BAC:2", "BAC:3", "LINK:2:T1", "LINK:2:T2", "LINK:3:T1", "LINK:3:T2"}
+            "SLC:codec", "SLC:hfind", "BAC:2", "BAC:3", "LINK:2:T1", "LINK:2:T2", "LINK:3:T1", "LINK:3:T2",
+            "CLIP", "OTHER:nocodec", "OTHER:legacyaudio", "OTHER:noind"}
 _PASSIVE = {("dut", "BIEV"), ("dut", "VGS:report"), ("dut", "VGM:report")}
 # checks that need a person at the device: without one the test case is NOT RUN, not INCONCLUSIVE
 _ATTENDED = {("dut", "VGS:button")}
 
 _REASONS = [
-    (("SLC/BI-01", "SLC/BV-11", "HFI/BI-01", "CFD/BI-01", "CGSIT/SFC"),
-     "needs an AG that sends reserved bits, unknown codes or future fields; BluForge's AG sends only defined values"),
+    (("SLC/BV-11", "CFD/BI-01", "CGSIT/SFC"),
+     "needs reserved bits on a connection opened by the device, or future fields in the phone's records; not run yet"),
     (("ACS/BI-13", "ACS/BV-15", "ACS/BV-12", "ACS/BV-17", "ACS/BV-09"),
      "needs exact control of the eSCO parameters; the Linux SCO socket picks them itself (tester limitation)"),
-    (("SLC/BV-08", "SLC/BV-10", "ACC/BV-03", "ACC/BV-05", "ACS/BV-03"),
-     "needs a second AG without codec negotiation / HF indicators / eSCO (a legacy phone); not run yet"),
+    (("ACC/BV-03", "ACS/BV-03"), "needs a phone without eSCO, or audio started by the device to an older phone; not run yet"),
     (("ACC/BV-08", "ACC/BV-09", "ACC/BV-10", "ACC/BV-11", "ACC/BV-14", "ACC/BV-15", "ACS/BV-01", "ACS/BV-05",
       "ACR/BV-01", "ATA/", "ATAH/", "ATH/", "WBS/BV-03"),
      "the device starts the audio or codec change itself (button or menu); not run yet"),
@@ -287,9 +310,9 @@ _REASONS = [
     (("/OCN/", "/OCM/", "/TDC/", "/NUM/", "OCL/BV-02", "PSI/BV-04"),
      "needs the device to dial a number, a memory slot, DTMF, or to query the AG; not run yet"),
     (("ICA/BV-01", "ICA/BV-02", "ICA/BV-03", "ICA/BV-05"), "in-band ring tone / muting: BluForge's AG uses no in-band ring"),
-    (("/ECS/", "/IIA/", "/ENO/", "/CLI/"), "answered by BluForge's AG but not judged yet"),
-    (("/OOR/", "/DIS/", "/SDP/", "/TDS/", "/OCA/", "ICA/BV-07", "CIT/", "TCA/BV-03", "TCA/BV-04"),
-     "needs link loss, discovery, a call started on the phone or SDP timing control; not run yet"),
+    (("/ECS/", "/IIA/", "/ENO/"), "answered by BluForge's AG but not judged yet"),
+    (("/OOR/", "/DIS/", "/SDP/", "/TDS/", "ICA/BV-07", "TCA/BV-04"),
+     "needs link loss, discovery or SDP timing control; not run yet"),
 ]
 
 
@@ -489,10 +512,42 @@ class Ctx(cr.Ctx):
         self.all_rx = []              # every command of every AG of the run
         self.slc_opened_t = None
         self.cur = None               # the procedure running now
+        self.captures = {}            # audio procedure -> the voice link recording for the delay and quality figures
         self.drops = []               # procedures in which the HF closed the Hands-Free connection unexpectedly
 
-    def _new_ag(self, link):
-        ag = hfp_ag.AudioGateway(link, features=hfp_ag.VALIDATION_FEATURES, clock=self.st.now,
+    def steps(self):
+        sel, dec, out = self.selected, self.profile["declared"], []
+        f = self.profile["brsf"] or 0
+        if self.op.listener:
+            out += [STEP_TONE] if "audio_cvsd" in sel else []
+            out += [STEP_TONE_HD] if "audio_msbc" in sel and "mSBC" in (self.profile["codecs"] or []) else []
+        out += [STEP_VOLUME] if "volume" in sel and f & hfp_ag.HF_VOL else []
+        out += [STEP_ANSWER, STEP_END] if "incoming_answer" in sel else []
+        out += [STEP_REJECT] if "incoming_reject" in sel else []
+        out += [STEP_REDIAL] if "outgoing_redial" in sel else []
+        if "slc_dut_connect" in sel and dec.get("dut_can_connect") is not False:
+            out.append(self.step_name(cr.STEP_CONNECT, "Connect"))
+        if "slc_dut_release" in sel and dec.get("dut_can_disconnect") is not False:
+            out.append(self.step_name(cr.STEP_RELEASE, "Disconnect"))
+        return out
+
+    def hf_act(self, action, label, text, pred, choices=("nothing happened", "cannot"), timeout=60, hint="", labels=None):
+        """An action of the device while BluForge keeps answering it as the phone. -> (answer, connection still up)."""
+        lost = []
+
+        def detect():
+            if pred():
+                return True
+            if lost or not self.serve(0.1):
+                lost.append(1)
+                return dut_control.LOST                   # ends the step, not as a success
+            return bool(pred())
+        ans = self.act(action, label, text, list(choices), detect, timeout, hint,
+                       labels or {"nothing happened": "I did it, nothing happened", "cannot": "The device cannot do this"})
+        return ans, not lost
+
+    def _new_ag(self, link, features=None):
+        ag = hfp_ag.AudioGateway(link, features=hfp_ag.VALIDATION_FEATURES if features is None else features, clock=self.st.now,
                                  log=lambda m: None)
         self.ag = ag
         return ag
@@ -534,7 +589,9 @@ class Ctx(cr.Ctx):
                 return False
         return True
 
-    def open_slc(self):
+    slc_refused = 0                    # connections in a row on which the device did not complete the set-up
+
+    def open_slc(self, features=None):
         """Tester-initiated SLC. Returns (ok, ms, rx) and keeps self.ag; raises StationError if RFCOMM cannot open."""
         ch = self.profile.get("channel")
         if not ch:
@@ -547,7 +604,7 @@ class Ctx(cr.Ctx):
         except OSError as e:
             raise StationError("RFCOMM channel %d: %s" % (ch, e))
         self.profile["rfcomm_ms"] = round(1000 * (self.st.now() - t0))
-        ag = self._new_ag(link)
+        ag = self._new_ag(link, features)
         t1 = self.st.now()
         try:
             ok = ag.establish_slc(SLC_WAIT_S)
@@ -556,16 +613,27 @@ class Ctx(cr.Ctx):
             ok = False
         ms = round(1000 * (self.st.now() - t1))
         rx = list(ag.rx)
+        self.slc_refused = 0 if ok else self.slc_refused + 1
         if ok:
             self.serve(1.0)               # the HF's post-SLC commands (AT+CLIP=1, AT+VGS, AT+BIEV ...)
         return ok, ms, rx
 
     def ensure_slc(self):
+        """A device that does not complete the service level connection is not a tester fault: the failure is in 'slc_tester'
+        and what builds on the connection is NOT RUN. One retry in all, then no more waiting."""
         if self.alive() and self.ag.slc:
             return
+        why = "needs the service level connection, which the device did not complete"
+        if self.slc_refused >= 2:
+            raise Skip(NOT_RUN, why)
         ok, _ms, _rx = self.open_slc()
         if not ok:
-            raise StationError("the service level connection could not be set up again")
+            raise Skip(NOT_RUN, why)
+
+
+STEP_TONE, STEP_TONE_HD = "Listen: normal voice", "Listen: HD voice"
+STEP_VOLUME, STEP_ANSWER, STEP_END, STEP_REJECT, STEP_REDIAL = \
+    "Volume button", "Answer the call", "End the call", "Reject the call", "Redial the last number"
 
 
 def new_profile(addr, declared=None):
@@ -574,9 +642,15 @@ def new_profile(addr, declared=None):
             "declared": {"dut_can_connect": None, "dut_can_disconnect": None, **(declared or {})}}
 
 
-def _need_slc(ctx):
+def _need_record(ctx):
+    if ctx.profile["hf_record"] is None:             # the record could not be read: that says nothing about what the device supports
+        raise Skip(NOT_RUN, "the device's Hands-Free record could not be read")
     if not ctx.profile["hf_record"]:
         raise Skip(NA, "the DUT has no Hands-Free record")
+
+
+def _need_slc(ctx):
+    _need_record(ctx)
     ctx.ensure_slc()
 
 
@@ -606,8 +680,7 @@ def p_sdp_record(ctx):
 
 
 def p_slc_tester(ctx):
-    if not ctx.profile["hf_record"]:
-        raise Skip(NA, "no Hands-Free record")
+    _need_record(ctx)
     ok, ms, rx = ctx.open_slc()
     checks = evaluate_slc(ctx.ag or hfp_ag.AudioGateway(None), ctx.profile, rx, ok, ms, "tester")
     notes = ["RFCOMM channel %s opened in %s ms" % (ctx.profile["channel"], ctx.profile.get("rfcomm_ms"))]
@@ -649,6 +722,17 @@ def p_audio(ctx, proc):
                 "did not claim it" if not ag.hf_features & hfp_ag.HF_CODEC_NEG else "sent no AT+BAC"))
         if codec not in ag.hf_codecs:
             raise Skip(NA, "the HF does not list %s in AT+BAC" % name)
+    listen = codec != 3 and ctx.op.listener and ctx.operator_ready in (None, True)
+    label = STEP_TONE if codec == 1 else STEP_TONE_HD
+    if listen:
+        try:
+            ctx.need_operator("to listen to the device")
+            listen = ctx.step(label, "BluForge plays a quiet tone for %d seconds. Listen at the device." % AUDIO_S, ["play", "skip"], None,
+                              120, labels={"play": "Play the tone", "skip": "Nobody can listen"}) == "play"
+            _need_slc(ctx)                                    # the device may have dropped the link while we waited
+            ag = ctx.ag
+        except Skip:
+            listen = False                                    # the audio link is still checked, only nobody listens
     checks, notes = [], []
     tag_acc, tag_link, tag_rel = ("tester", "ACC:%d" % codec), ("tester", "LINK:%d" % codec), ("tester", "RELEASE:%d" % codec)
     ev = {}
@@ -692,12 +776,17 @@ def p_audio(ctx, proc):
             notes.append(n)
         audio = ctx.st.sco_exchange(sco, name, AUDIO_S, service=lambda: ag.pump(0.001))
         ev["audio"] = audio
+        if codec != 3 and (audio.get("msbc_frames_ok") if codec == 2 else audio.get("rx_bytes")):
+            _voice_probe(ctx, proc, sco, name)
         if codec != 3:
             chk(checks, "Tester's audio sent on the link (%s)" % S_AUDIO, (audio.get("tx_pct") or 0) >= 90,
                 "%s%% of %d s" % (audio.get("tx_pct"), AUDIO_S), tag_link)
         mic = audio.get("rx_bytes", 0) > 0
         if codec == 2:
             mic = audio.get("msbc_frames_ok", 0) > 0
+        if not mic and ctx.op.control.board:
+            notes.append("the device sent no microphone audio; not judged, because it has no microphone (entered for this test)")
+        elif codec == 2:
             chk(checks, "Microphone audio from the HF: mSBC frames with the H2 header (%s)" % (SPEC + ", Appendix A"),
                 mic, "%s valid frame(s), %s byte(s) outside frames" % (audio.get("msbc_frames_ok"),
                                                                      audio.get("msbc_junk")), tag_link)
@@ -706,15 +795,17 @@ def p_audio(ctx, proc):
                 "%d byte(s)%s" % (audio.get("rx_bytes", 0),
                                   ", level %s dBFS" % audio["rms_dbfs"] if audio.get("rms_dbfs") is not None else ""),
                 tag_link)
-        if codec != 3 and ctx.op.present:
-            heard = ctx.op.ask("A quiet steady tone (%s) was just played on the device. Did you hear it?" % name,
-                               ["yes", "no"], timeout=60)
+        if listen:
+            heard = ctx.step(label, "Did you hear the tone on the device?", ["yes", "no"], None, 60,
+                             labels={"yes": "Yes, I heard it", "no": "No"})
             if heard:
                 chk(checks, "Person at the device heard the %s tone (%s)" % (name, S_AUDIO), heard == "yes", heard, tag_acc)
         elif codec != 3:
-            notes.append("nobody at the device: whether the tone was heard is not checked")
+            notes.append("the device has no speaker: whether the tone is heard does not apply" if ctx.op.control.board else
+                         "nobody at the device: whether the tone was heard is not checked")
         else:
             notes.append("no LC3 encoder in BluForge: no audio sent, the content is not checked")
+        ev["rssi"] = ctx.st.signal()
     finally:
         t1 = ctx.st.now()
         ctx.st.sco_close(sco)
@@ -724,6 +815,78 @@ def p_audio(ctx, proc):
         bool(rel) and alive, ("link closed" if rel else "no disconnection seen") + ("; SLC up" if alive else "; SLC lost"),
         tag_rel)
     return checks, notes, ev
+
+
+def _voice_probe(ctx, proc, sco, name):
+    """Record the voice link while the quiet test sweeps of hfp_voice.py are sent. Evaluated after the last procedure
+    (voice_results), so that the headset does not wait for the calculation."""
+    try:
+        stream = hfp_voice.probe_stream(name)
+    except (RuntimeError, OSError, hfp_voice.subprocess.SubprocessError) as e:
+        ctx.captures[proc] = str(e)
+        return
+    cap = {}
+    ctx.st.sco_exchange(sco, name, hfp_voice.PROBE_S + hfp_voice.MAX_DELAY_S, service=lambda: ctx.ag.pump(0.001),
+                        stream=stream, cap=cap)
+    ctx.captures[proc] = cap
+
+
+NO_STATUS = "the test radio does not reliably report lost packets for normal voice"
+
+
+def voice_loss(codec, audio):
+    """Lost or damaged voice packets: (percent, bad, total, detail, "status" or "frames"), or None. Some radios report every packet
+    as good and hand over zeros for a lost one. HD voice frames are numbered, so their count is checked too and the worse one counts."""
+    audio, got = audio or {}, []
+    ps, m = audio.get("packet_status") or {}, audio.get("msbc") or {}
+    tot = sum(ps.values())
+    if tot and not audio.get("status_wrong"):
+        bad = tot - ps.get("ok", 0)
+        got.append((round(100.0 * bad / tot, 2), bad, tot, ", ".join(
+            "%d %s" % (ps[k], k.replace("_", " ")) for k in ("possibly_invalid", "partially_lost", "no_data") if ps.get(k)), "status"))
+    if codec == 2 and m.get("frame_error_pct") is not None:
+        bad = m["frames_lost"] + m["frames_bad"]
+        got.append((m["frame_error_pct"], bad, m["frames_ok"] + bad, "%d lost, %d corrupted" % (m["frames_lost"], m["frames_bad"]), "frames"))
+    return max(got, key=lambda x: x[0]) if got else None
+
+
+def _check_status(results):
+    """Some radios call every packet good although some are lost. "No loss" for normal voice is believed only when the numbered HD voice
+    frames of the same run show no loss either."""
+    ev = lambda p: (results.get(p) or {}).get("evidence") or {}  # noqa: E731
+    c = ev("audio_cvsd")
+    ps = (c.get("audio") or {}).get("packet_status") or {}
+    if not ps or sum(ps.values()) != ps.get("ok"):
+        return
+    if ((ev("audio_msbc").get("audio") or {}).get("msbc") or {}).get("frame_error_pct") != 0:
+        c["audio"]["status_wrong"] = True
+        if (c.get("quality") or {}).get("mos") is not None:
+            c["quality"] = {"mos": None, "reason": NO_STATUS}
+
+
+def voice_results(captures, results, say):
+    """Adds "delay" and "quality" to the evidence of the audio procedures. Never changes a procedure's verdict."""
+    for p, cap in captures.items():
+        name = CODEC_NAMES[AUDIO_PROCS[p]]
+        if isinstance(cap, str):
+            d = {"ms": None, "reason": cap}
+            q = {"mos": None, "reason": cap}
+        else:
+            say("*", "working out the audio delay and the voice quality estimate (%s)" % name)
+            try:
+                d = hfp_voice.round_trip(name, cap)
+            except Exception as e:                    # noqa: BLE001 - a figure is missing, the run stays valid
+                d = {"ms": None, "reason": "%s: %s" % (type(e).__name__, e)}
+            try:
+                q = hfp_voice.quality(name, cap)
+            except Exception as e:                    # noqa: BLE001
+                q = {"mos": None, "reason": "%s: %s" % (type(e).__name__, e)}
+        if d.get("ms") is not None and hfp_voice.OWN_SHARE_MS.get(name) is not None:
+            d["own_ms"] = list(hfp_voice.OWN_SHARE_MS[name])    # kept with the run, so a later report shows the same figure
+        ev = results[p].get("evidence") or {}
+        ev.update(delay=d, quality=q)
+        results[p]["evidence"] = ev
+    _check_status(results)
 
 
 def p_volume(ctx):
@@ -746,20 +909,29 @@ def p_volume(ctx):
         if not alive:
             break
     if alive and ctx.op.present:
-        n0 = len(ag.rx)
-        sco = _call_audio(ctx, notes)              # most devices change the HFP volume only while audio is on
-        ans = ctx.op.ask("Press the volume up or down button on the device once or twice, then press 'done' "
-                         "('no buttons' if it has none).", ["done", "no buttons"], timeout=90)
-        if sco is not None:
-            ctx.serve(0.5)
-            ctx.st.sco_close(sco)
-        if ans == "done":
-            ctx.serve(1.0)
-            got = [c.upper() for _t, c in ag.rx[n0:] if c.upper().startswith("AT+VGS=")]
-            chk(checks, "Volume change on the device reported with AT+VGS (%s)" % S_VOLUME,
-                bool(got) and all(hfp_at.check(x)[0] for x in got), ", ".join(got) or "nothing sent", ("dut", "VGS:button"))
-        elif ans == "no buttons":
-            notes.append("the device has no volume buttons")
+        try:
+            ctx.need_operator("to change the volume on the device")
+            _need_slc(ctx)
+            ag = ctx.ag
+            n0 = len(ag.rx)
+
+            def got():
+                return [c.upper() for _t, c in ag.rx[n0:] if c.upper().startswith("AT+VGS=")]
+            sco = _call_audio(ctx, notes)              # most devices change the HFP volume only while audio is on
+            try:
+                ans, _up = ctx.hf_act("call_volume", STEP_VOLUME, "Press volume up or volume down on the device once.", got,
+                                      labels={"nothing happened": "I pressed it, nothing happened", "cannot": "My device has no volume button"})
+            finally:
+                if sco is not None:
+                    ctx.st.sco_close(sco)
+            if ans == "cannot":
+                notes.append("the device has no volume buttons")
+            else:
+                chk(checks, "Volume change on the device reported with AT+VGS (%s)" % S_VOLUME,
+                    all(hfp_at.check(x)[0] for x in got()) if got() else False if ans == "nothing happened" else None,
+                    ", ".join(got()) or "nothing received", ("dut", "VGS:button"))
+        except Skip as e:
+            notes.append("volume change on the device not checked: %s" % e.reason)
     return checks, notes, {"speaker_gain": ag.speaker, "mic_gain": ag.mic}
 
 
@@ -836,6 +1008,9 @@ def p_call_by_ag(ctx):
     # 1) a call that the phone rejects while it rings (HFP 4.14: callsetup back to 0)
     ag.ring("+15550000001")
     ok = ctx.serve(2.0)
+    if ag.clip_on:
+        chk(checks, "HF accepts the caller ID (+CLIP with each RING) (%s)" % S_CLIP, ok,
+            "connection kept" if ok else "connection lost", ("tester", "CLIP"))
     if ok and not (ag.answered or ag.rejected):
         ag.set_ind("callsetup", 0)
         ok = ctx.serve(1.0)
@@ -867,6 +1042,25 @@ def p_call_by_ag(ctx):
         ok = ctx.serve(1.0)
         chk(checks, "HF accepts the end of the call by the phone (+CIEV call=0) (%s)" % S_TERMINATE, ok,
             "connection kept" if ok else "connection lost", ("tester", "END"))
+    # 3) a call dialled on the phone (HFP 4.16: callsetup 2 dialling, 3 alerting, then active), with audio
+    if ok:
+        for v in (2, 3):
+            ag.set_ind("callsetup", v)
+            ok = ok and ctx.serve(0.7)
+        sco = None
+        if ok:
+            ag.activate_call()
+            sco = _call_audio(ctx, notes)
+            ok = ctx.serve(1.5)
+            if sco is not None:
+                ctx.st.sco_close(sco)
+        if ok:
+            ag.end_call()
+            ok = ctx.serve(1.0)
+        chk(checks, "HF accepts a call dialled on the phone (callsetup 2, 3, then active) and its audio (%s)" % S_OUTGOING,
+            True if ok and sco is not None else None if ok else False,
+            ("connection kept" if ok else "connection lost") + ("; audio link up" if sco is not None else "; no audio link"),
+            ("tester", "AG_DIAL"))
     if ag.clip_on:
         notes.append("caller ID was on (AT+CLIP=1): +CLIP sent with each RING (%s)" % S_CLIP)
     elif ag.hf_features & hfp_ag.HF_CLIP:
@@ -874,92 +1068,92 @@ def p_call_by_ag(ctx):
     return checks, notes, {}
 
 
-def _ring_until(ctx, pred, timeout):
-    end = ctx.st.now() + timeout
-    while ctx.st.now() < end and not pred():
-        if not ctx.serve(0.3):
-            return False
-    return True
+def _acted(ans, seen, up):
+    """True: the device did it. False: it was operated and did nothing, or it dropped the connection. None: nothing seen in time."""
+    return True if seen else False if ans == "nothing happened" or not up else None
 
 
 def p_incoming_answer(ctx):
-    if not ctx.op.present:
-        raise Skip(NOT_RUN, "needs a person to answer and end the call on the device")
+    ctx.need_operator("to answer and end the call on the device")
     _need_slc(ctx)
     ag = ctx.ag
     checks, notes = [], []
-    ag.answered = ag.hung_up = False
+    ag.answered = ag.hung_up = ag.rejected = False
     ag.ring("+15550000002")
-    ans = ctx.op.ask("The device should be ringing now (its own ring tone or a voice prompt). Answer the call ON THE "
-                     "DEVICE (usually a short press of the call button), then press 'done'. Press 'cannot' if it does not "
-                     "ring or cannot answer.", ["done", "cannot"], timeout=60)
-    alive = _ring_until(ctx, lambda: ag.answered, 5 if ans == "done" else 0.5)
-    if ans == "cannot" and not ag.answered:
-        ag.end_call()
-        ctx.serve(0.5)
-        raise Skip(NA, "the person at the device could not answer the call on it")
-    chk(checks, "HF answers the call with ATA (%s)" % S_ANSWER, ag.answered if alive else False,
-        "ATA received" if ag.answered else ("connection lost" if not alive else "no ATA"), ("dut", "ATA"))
-    if not ag.answered:
-        ag.end_call()
-        ctx.serve(0.5)
-        return checks, notes, {}
-    sco = _call_audio(ctx, notes)
-    ans = ctx.op.ask("Now end the call ON THE DEVICE (press the call button), then press 'done'.", ["done", "cannot"],
-                     timeout=60)
-    _ring_until(ctx, lambda: ag.hung_up, 5 if ans == "done" else 0.5)
-    if sco is not None:
-        ctx.st.sco_close(sco)
-    if ans == "cannot" and not ag.hung_up:
-        notes.append("the person could not end the call on the device")
-        ag.end_call()
-    else:
-        chk(checks, "HF ends the call with AT+CHUP (%s)" % S_TERMINATE, ag.hung_up,
-            "AT+CHUP received" if ag.hung_up else "nothing received", ("dut", "CHUP"))
-    ctx.serve(0.5)
+
+    def finish():
+        if ctx.ag is not None:
+            ag.end_call()
+            ctx.serve(0.5)
+    try:
+        ans, up = ctx.hf_act("answer", STEP_ANSWER, "The device is ringing. Answer the call on the device.",
+                             lambda: ag.answered, hint="Usually one short press of the main or call button. Some devices ring "
+                                                       "only with a voice prompt.")
+        if ans == "cannot":
+            raise Skip(NA, "the person at the device could not answer the call on it")
+        chk(checks, "HF answers the call with ATA (%s)" % S_ANSWER, _acted(ans, ag.answered, up),
+            "ATA received" if ag.answered else "connection lost" if not up else "the call was rejected instead" if ag.rejected else "no ATA",
+            ("dut", "ATA"))
+        if not ag.answered:
+            return checks, notes, {}
+        sco = _call_audio(ctx, notes)
+        try:
+            ctx.serve(1.0)
+            ans, up = ctx.hf_act("hangup", STEP_END, "The call is active. End it on the device.", lambda: ag.hung_up,
+                                 hint="Usually one short press of the same button.")
+        finally:
+            if sco is not None:
+                ctx.st.sco_close(sco)
+        if ans == "cannot":
+            notes.append("the person could not end the call on the device")
+        else:
+            chk(checks, "HF ends the call with AT+CHUP (%s)" % S_TERMINATE, _acted(ans, ag.hung_up, up),
+                "AT+CHUP received" if ag.hung_up else "nothing received", ("dut", "CHUP"))
+    except Skip as e:
+        if not checks:
+            raise
+        notes.append("ending the call on the device was not checked: %s" % e.reason)
+    finally:
+        finish()
     return checks, notes, {}
 
 
 def p_incoming_reject(ctx):
-    if not ctx.op.present:
-        raise Skip(NOT_RUN, "needs a person to reject the call on the device")
+    ctx.need_operator("to reject the call on the device")
     _need_slc(ctx)
     ag = ctx.ag
     checks = []
     ag.rejected = ag.hung_up = ag.answered = False
     ag.ring("+15550000003")
-    ans = ctx.op.ask("The device should be ringing again. REJECT the call on the device (often a long press of the call "
-                     "button), then press 'done'. Press 'cannot' if the device cannot reject calls.",
-                     ["done", "cannot"], timeout=60)
-    _ring_until(ctx, lambda: ag.rejected or ag.answered, 5 if ans == "done" else 0.5)
-    if ans == "cannot" and not ag.rejected:
-        ag.end_call()
-        ctx.serve(0.5)
-        raise Skip(NA, "the device cannot reject calls")
-    chk(checks, "HF rejects the alerting call with AT+CHUP (%s)" % S_REJECT, ag.rejected,
-        "AT+CHUP while ringing" if ag.rejected else ("the call was answered instead" if ag.answered else "nothing received"),
-        ("dut", "REJECT"))
-    ag.end_call()
-    ctx.serve(0.5)
+    try:
+        ans, up = ctx.hf_act("reject", STEP_REJECT, "The device is ringing again. Reject the call on the device.",
+                             lambda: ag.rejected or ag.answered, hint="Often a long press (about 2 seconds) of the call button.")
+        if ans == "cannot":
+            raise Skip(NA, "the device cannot reject calls")
+        chk(checks, "HF rejects the alerting call with AT+CHUP (%s)" % S_REJECT, None if ag.answered else _acted(ans, ag.rejected, up),
+            "AT+CHUP while ringing" if ag.rejected else ("the call was answered instead: run this step again" if ag.answered else "nothing received"),
+            ("dut", "REJECT"))
+    finally:
+        if ctx.ag is not None:
+            ag.end_call()
+            ctx.serve(0.5)
     return checks, [], {}
 
 
 def p_outgoing_redial(ctx):
-    if not ctx.op.present:
-        raise Skip(NOT_RUN, "needs a person to start the redial on the device")
+    ctx.need_operator("to start the redial on the device")
     _need_slc(ctx)
     ag = ctx.ag
     checks, notes = [], []
     ag.redial, ag.dialed = False, None
-    ans = ctx.op.ask("Make the device redial the last number (usually a double press of the call button), then press "
-                     "'done'. Press 'cannot' if the device has no redial.", ["done", "cannot"], timeout=90)
-    _ring_until(ctx, lambda: ag.redial or ag.dialed, 5 if ans == "done" else 0.5)
-    if ans == "cannot" and not (ag.redial or ag.dialed):
+    ans, up = ctx.hf_act("redial", STEP_REDIAL, "Redial the last number from the device.", lambda: ag.redial or ag.dialed,
+                         hint="Usually a double press of the call button.")
+    if ans == "cannot":
         raise Skip(NA, "the device has no last number redial")
-    chk(checks, "HF asks for the redial with AT+BLDN (%s)" % S_REDIAL, ag.redial,
+    chk(checks, "HF asks for the redial with AT+BLDN (%s)" % S_REDIAL, None if ag.dialed and not ag.redial else _acted(ans, ag.redial, up),
         "AT+BLDN received" if ag.redial else ("ATD%s; instead" % ag.dialed if ag.dialed else "nothing received"),
         ("dut", "BLDN"))
-    if ag.redial or ag.dialed:
+    if (ag.redial or ag.dialed) and up:
         sco = _call_audio(ctx, notes)
         ctx.serve(1.5)
         if sco is not None:
@@ -968,6 +1162,73 @@ def p_outgoing_redial(ctx):
         ok = ctx.serve(1.0)
         notes.append("the phone reported dialling, alerting, active, then ended the call; connection %s" %
                      ("kept" if ok else "lost"))
+    return checks, notes, {}
+
+
+RFU_BRSF = 0xFFFF8000                  # AG SupportedFeatures bits 15-31: reserved (bit 14 is Call Duration Information)
+
+
+def p_other_phones(ctx):
+    _need_slc(ctx)
+    hf = ctx.ag.hf_features
+    base = hfp_ag.VALIDATION_FEATURES
+    checks, notes = [], []
+
+    def connect(features, tag, what):
+        ctx.drop_ag()
+        ctx.st.pump(1.5)                                     # let the device close the previous connection
+        try:
+            ok, ms, rx = ctx.open_slc(features)
+        except StationError as e:
+            chk(checks, "HF connects to %s (%s)" % (what, S_SLC), None, "the connection could not be opened: %s" % e, ("tester", tag))
+            return False, []
+        if ok:                                               # what it sends right after the connection counts too
+            up = ctx.serve(1.0)
+            rx = ctx.ag.rx if up else rx
+            ok = up
+        cmds = [c.strip().upper() for _t, c in rx]
+        chk(checks, "HF connects to %s (%s)" % (what, S_SLC), ok,
+            "%d ms" % ms if ok else "not completed or not kept; last command: %s" % (cmds[-1] if cmds else "none"), ("tester", tag))
+        return ok, cmds
+    if hf & hfp_ag.HF_CODEC_NEG:
+        ok, _c = connect(base & ~(hfp_ag.AG_CODEC_NEG | hfp_ag.AG_ESCO_S4), "OTHER:nocodec", "a phone without codec negotiation")
+        if ok:
+            try:
+                sco, ms, _mtu = ctx.st.sco_open("CVSD", 10)
+            except OSError as e:
+                chk(checks, "Call audio with a phone without codec negotiation (%s)" % S_CODEC, False, "refused: %s" % e, ("tester", "OTHER:legacyaudio"))
+            else:
+                ag = ctx.ag
+                try:
+                    audio = ctx.st.sco_exchange(sco, "CVSD", AUDIO_S, service=lambda: ag.pump(0.001))
+                finally:
+                    ctx.st.sco_close(sco)
+                mic = audio.get("rx_bytes", 0) > 0
+                chk(checks, "Call audio with a phone without codec negotiation (CVSD, %s)" % S_CODEC,
+                    (audio.get("tx_pct") or 0) >= 90 and (mic or ctx.op.control.board),
+                    "link up in %d ms, %s%% sent, %d byte(s) received" % (ms, audio.get("tx_pct"), audio.get("rx_bytes", 0)),
+                    ("tester", "OTHER:legacyaudio"))
+    else:
+        notes.append("the HF has no codec negotiation: the connection above is already the older kind")
+    if hf & hfp_ag.HF_HF_IND:
+        ok, cmds = connect(base & ~hfp_ag.AG_HF_IND, "OTHER:noind", "a phone without HF indicators")
+        if ok:
+            bind = [c for c in cmds if c.startswith("AT+BIND")]
+            chk(checks, "HF sends no AT+BIND to a phone without HF indicators (%s)" % S_BIND, not bind, ", ".join(bind) or "none sent",
+                ("tester", "OTHER:noind"))
+    ok, _c = connect(base | RFU_BRSF, "OTHER:rfu", "a phone with reserved feature bits set")
+    if ok:
+        try:
+            ctx.ag.send("+BLUFORGEUNKNOWN: 1")
+            ctx.ag.send("BUSY")
+            alive = ctx.serve(1.5)
+        except hfp_ag.HfpError:
+            ctx.lost()
+            alive = False
+        chk(checks, "HF ignores unknown and unexpected messages (%s)" % (SPEC + " section 5.3"), alive,
+            "connection kept" if alive else "connection lost", ("tester", "OTHER:unknown"))
+    ctx.drop_ag()                                            # the next procedure connects as the usual phone again
+    ctx.st.pump(1.5)
     return checks, notes, {}
 
 
@@ -990,12 +1251,12 @@ def p_slc_release_tester(ctx):
 
 
 def p_slc_dut_connect(ctx):
-    if not ctx.profile["hf_record"]:
-        raise Skip(NA, "no Hands-Free record")
+    _need_record(ctx)
     if not ctx.op.present:
         raise Skip(NOT_RUN, "needs a person to make the device connect")
     if ctx.profile["declared"].get("dut_can_connect") is False:
         raise Skip(NA, "DUT profile: the device cannot connect by itself")
+    ctx.need_operator("to make the device connect")
     ctx.drop_ag()
     try:
         ctx.st.ag_listen_start()
@@ -1003,16 +1264,23 @@ def p_slc_dut_connect(ctx):
         raise Skip(NOT_RUN, str(e))
     try:
         ctx.ensure_disconnected()
-        ans = ctx.op.ask("Make the device connect to this unit now (for example switch it off and on, or take the earbuds "
-                         "out of the case). Press 'done' once it is connected, or 'cannot' if it never connects by itself.",
-                         ["done", "cannot"], timeout=180)
-        link = ctx.st.ag_accept(30 if ans == "done" else 2)
+        got = []
+
+        def arrived():
+            if not got:
+                x = ctx.st.ag_accept(0.1)
+                if x is not None:
+                    got.append(x)
+            return bool(got)
+        ans = ctx.act("connect", ctx.step_name(cr.STEP_CONNECT, "Connect"), cr.CONNECT_TEXT, ["cannot"], arrived, 120, cr.CONNECT_HINT,
+                      {"cannot": "It does not connect by itself"})
+        link = got[0] if got else None
         if link is None:
             if ans == "cannot":
                 ctx.profile["declared"]["dut_can_connect"] = False
                 raise Skip(NA, "the device cannot connect by itself")
             return [{"name": "Device opens the Hands-Free connection (RFCOMM to the phone's Audio Gateway)", "ok": None,
-                     "detail": "no RFCOMM connection from the device within 30 s", "signal": ("dut", "SLC:no3way")}], [], {}
+                     "detail": "no Hands-Free connection from the device was seen", "signal": ("dut", "SLC:no3way")}], [], {}
         ag = ctx._new_ag(link)
         t1 = ctx.st.now()
         try:
@@ -1029,21 +1297,26 @@ def p_slc_dut_connect(ctx):
 
 
 def p_slc_dut_release(ctx):
-    if not ctx.profile["hf_record"]:
-        raise Skip(NA, "no Hands-Free record")
+    _need_record(ctx)
     if not ctx.op.present:
         raise Skip(NOT_RUN, "needs a person to make the device disconnect")
     if ctx.profile["declared"].get("dut_can_disconnect") is False:
         raise Skip(NA, "DUT profile: the device cannot disconnect by itself")
+    ctx.need_operator("to make the device disconnect")
     ctx.ensure_slc()
-    ans = ctx.op.ask("Make the device disconnect now (for example switch it off, or put the earbuds in the case). Press "
-                     "'done' once it has disconnected, or 'cannot'.", ["done", "cannot"], timeout=180)
+
+    def closed_by_dut():
+        return not ctx.serve(0.1)
+    gone = []
+    ans = ctx.act("disconnect", ctx.step_name(cr.STEP_RELEASE, "Disconnect"), cr.RELEASE_TEXT, ["cannot"],
+                  lambda: bool(gone) or (closed_by_dut() and not gone.append(1)), 90, cr.RELEASE_HINT,
+                  {"cannot": "The device cannot be switched off"})
     if ans == "cannot":
         raise Skip(NA, "the device cannot disconnect by itself")
-    closed = not _ring_until(ctx, lambda: False, 10)
+    closed = bool(gone)
     checks = []
     chk(checks, "Device closes the Hands-Free connection (%s)" % S_SLC_REL, True if closed else None,
-        "RFCOMM channel closed by the device" if closed else "the channel was still open 10 s later", ("dut", "RELEASE"))
+        "RFCOMM channel closed by the device" if closed else "the channel stayed open", ("dut", "RELEASE"))
     return checks, [], {}
 
 
@@ -1075,6 +1348,7 @@ PROCS = {"sdp_record": p_sdp_record, "slc_tester": p_slc_tester,
          "audio_lc3swb": lambda c: p_audio(c, "audio_lc3swb"), "volume": p_volume, "indicators": p_indicators,
          "call_by_ag": p_call_by_ag,
          "incoming_answer": p_incoming_answer, "incoming_reject": p_incoming_reject, "outgoing_redial": p_outgoing_redial,
+         "other_phones": p_other_phones,
          "slc_release_tester": p_slc_release_tester, "slc_dut_connect": p_slc_dut_connect,
          "slc_dut_release": p_slc_dut_release, "at_syntax": p_at_syntax}
 assert set(PROCS) == set(PROCEDURES)
@@ -1090,6 +1364,9 @@ KPI_SCO_MS = 500             # call audio link up
 KPI_DROPOUT_MS = 20          # a pause in the microphone audio longer than this is a dropout (an audible gap)
 KPI_PKT_ERR_PCT = 1.0        # voice packets damaged or lost (common voice-quality target for packet loss)
 INDUSTRY = "industry target (HFP sets no number)"
+KPI_DELAY_MS = 90            # send + receive delay of a wireless headset
+S_DELAY = "ITU-T P.383 clause 9.1.2.1"
+KPI_MOS = {1: 3.1, 2: 3.8}   # codec without loss: 3.3 (CVSD), 4.1 (mSBC); about 1 % lost packets stays above these
 BELOW = "BELOW TARGET"
 NOT_CHECKED = "NOT CHECKED"
 
@@ -1185,23 +1462,38 @@ def kpis(results, profile):
             r(name, "Microphone audio dropouts (pauses over %d ms)" % KPI_DROPOUT_MS,
               "%d in %s s (longest pause %s ms)" % (a["dropouts"], a.get("seconds", AUDIO_S), a.get("max_gap_ms")),
               "0", INDUSTRY, "industry", PASS if a["dropouts"] == 0 else BELOW)
-        ps = a.get("packet_status")
-        m = a.get("msbc") or {}
-        if ps:
-            bad = sum(ps.values()) - ps["ok"]
-            tot = sum(ps.values())
-            pct = round(100.0 * bad / tot, 2)
-            parts = ", ".join("%d %s" % (ps[k], k.replace("_", " ")) for k in ("possibly_invalid", "partially_lost", "no_data")
-                              if ps[k])
-            r(name, "Voice packets damaged or lost on the radio link (reported by the radio)",
-              "%s %% (%d of %d%s)" % (pct, bad, tot, ": " + parts if parts else ""), "\u2264 %s %%" % KPI_PKT_ERR_PCT,
+        loss = voice_loss(codec, a)
+        by_radio = "Voice packets damaged or lost on the radio link (reported by the radio)"
+        if loss:
+            pct, bad, tot, parts, how = loss
+            r(name, by_radio if how == "status" else "HD voice frames lost or corrupted",
+              "%s %% (%d of %d%s)" % (pct, bad, tot, ": " + parts if parts and bad else ""), "\u2264 %s %%" % KPI_PKT_ERR_PCT,
               INDUSTRY, "industry", PASS if pct <= KPI_PKT_ERR_PCT else BELOW)
-        elif codec == 2 and m.get("frame_error_pct") is not None:
-            good = m["frame_error_pct"] <= KPI_PKT_ERR_PCT
-            r(name, "HD voice frames lost or corrupted", "%s %% (%d lost, %d corrupted of %d)" % (
-                m["frame_error_pct"], m["frames_lost"], m["frames_bad"],
-                m["frames_ok"] + m["frames_lost"] + m["frames_bad"]),
-              "\u2264 %s %%" % KPI_PKT_ERR_PCT, INDUSTRY, "industry", PASS if good else BELOW)
+        elif a.get("status_wrong"):
+            r(name, by_radio, "not measured (%s)" % NO_STATUS, "\u2264 %s %%" % KPI_PKT_ERR_PCT, INDUSTRY, "industry", NOT_CHECKED)
+        d, q = e.get("delay"), e.get("quality")
+        if d:
+            kpi, tgt = "Audio delay of the device, speaker and microphone together", "< %d ms" % KPI_DELAY_MS
+            if d.get("ms") is None:
+                r(name, kpi, "not measured (%s)" % d.get("reason"), tgt, S_DELAY, "industry", NOT_CHECKED)
+            else:
+                own = d.get("own_ms")
+                if own is not None:
+                    lo, hi = max(0.0, d["ms"] - own[1]), max(0.0, d["ms"] - own[0])    # judged only when all of it is on one side
+                    r(name, kpi, "%.0f to %.0f ms (round trip %.0f ms, less %.0f to %.0f ms for BluForge and the radio link)" % (
+                        lo, hi, d["ms"], own[0], own[1]), tgt, S_DELAY, "industry",
+                      PASS if hi < KPI_DELAY_MS else BELOW if lo >= KPI_DELAY_MS else INCONC)
+                else:                                 # the total is an upper bound: it can prove a pass, not a miss
+                    r(name, kpi, "at most %.0f ms (round trip, with BluForge's own delay in it)" % d["ms"], tgt, S_DELAY,
+                      "industry", PASS if d["ms"] < KPI_DELAY_MS else NOT_CHECKED)
+        if q:
+            kpi, tgt = "Voice quality estimate, microphone direction (codec and radio link only)", "\u2265 %s MOS" % KPI_MOS[codec]
+            if q.get("mos") is None:
+                r(name, kpi, "not measured (%s)" % q.get("reason"), tgt, INDUSTRY, "industry", NOT_CHECKED)
+            else:
+                r(name, kpi, "%.1f MOS (%.1f with no packet loss; %s %% of the voice was lost)" % (
+                    q["mos"], q["mos_no_loss"], q["lost_pct"]), tgt, INDUSTRY, "industry",
+                  PASS if round(q["mos"], 1) >= KPI_MOS[codec] else BELOW)
     sk = skipped("audio_lc3swb")
     r("Super wide band voice (LC3-SWB)", "Call audio",
       "not supported by the device" if sk == NA else ("not measured (%s)" % why("audio_lc3swb") if sk else
@@ -1256,6 +1548,8 @@ def run(station, operator, procedures=None, declared=None, say=None, emit=None):
     profile = new_profile(station.addr, declared)
     profile["name"] = station.alias()
     ctx = Ctx(station, operator, profile, say, emit)
+    ctx.selected = selected
+    operator.control.connect_uuid = "0000111f-0000-1000-8000-00805f9b34fb"      # the DUT connects to our Hands-Free Audio Gateway
     results = {}
     try:
         for p in ORDER:
@@ -1299,6 +1593,8 @@ def run(station, operator, procedures=None, declared=None, say=None, emit=None):
             emit(m="proc_done", procedure=p, verdict=r["verdict"], reason=r.get("reason"))
     finally:
         ctx.drop_ag()
+    if not station.stopped():
+        voice_results(ctx.captures, results, say)
     profile["link_drops"] = [d for d in ctx.drops if d not in ("slc_release_tester", "slc_dut_release")]
     return {"profile": profile, "procedures": results, "testcases": testcase_verdicts(results, profile),
             "prompts": operator.log, "kpis": kpis(results, profile)}

@@ -35,8 +35,104 @@
     const parts = String(rel).split("/");
     return "/api/conformance/run/" + encodeURIComponent(parts[1]) + "/" + (file || "report.html");
   }
-  function hasPdf(rel) { return /_(avrcp|hfp)\//.test(String(rel)); }   // AVRCP and HFP runs also write report.pdf
+  function hasPdf(rel, o) {                     // older A2DP runs have no report.pdf; newer runs say so in the summary
+    return o && typeof o.pdf === "boolean" ? o.pdf : /_(avrcp|hfp)\//.test(String(rel));
+  }
   window.BFConformance = { reportUrl: reportUrl, hasPdf: hasPdf };
+
+  // ---------------------------------------------------------------- guided operator steps (prompts that carry a title)
+  const Guide = (function () {
+    function g(id) { return document.getElementById("op_g_" + id); }
+    function box() { return document.getElementById("op_guide"); }      // looked up when needed: the markup follows this script
+    let cur = null;                  // {key, jobId, auto, deadline}
+    let timer = null, closing = null;
+    const done = {};                 // prompts already answered: a late status update must not bring them back
+    function key(jobId, o) { return jobId + "|" + o.id + "|" + (o.ends_at || ""); }
+    function wait(text, cls) { const w = g("wait"); w.textContent = text; w.className = "op-g-wait" + (cls ? " " + cls : ""); }
+    function tick() {
+      if (!cur || cur.note) return;
+      const s = Math.max(0, Math.round((cur.deadline - Date.now()) / 1000));
+      const left = Math.floor(s / 60) + ":" + ("0" + s % 60).slice(-2);
+      wait(cur.auto ? "Waiting for the device... " + left : "Waiting for you... " + left);
+    }
+    function plan(o, last) {
+      const ol = g("plan"), marks = {};
+      ol.innerHTML = "";
+      (o.done || []).forEach(function (d) { marks[d[0]] = d[1]; });
+      if (last) marks[o.title] = last;
+      (o.plan || []).forEach(function (label) {
+        const m = marks[label];
+        const now = !m && label === o.title;
+        ol.appendChild(el("li", m || (now ? "now" : ""), (m === "ok" ? "\u2714 " : m ? "\u2013 " : now ? "\u25b6 " : "\u25cb ") + label));
+      });
+      const n = Object.keys(marks).length;
+      g("fill").style.width = (o.plan && o.plan.length ? Math.round(100 * n / o.plan.length) : 0) + "%";
+    }
+    function show(o, jobId, left) {
+      const k = key(jobId, o);
+      if (done[k]) return;
+      const deadline = Date.now() + 1000 * (left === undefined ? o.timeout : left);
+      if (cur && cur.key === k) { if (left !== undefined) cur.deadline = deadline; return; }
+      clearTimeout(closing);
+      cur = { key: k, jobId: jobId, id: o.id, o: o, auto: o.auto, deadline: deadline, note: false };
+      g("step").textContent = o.step ? "Step " + o.step + " of " + o.steps : "Get ready";
+      g("dev").textContent = o.device || "";
+      g("title").textContent = o.title;
+      g("text").textContent = o.text;
+      g("hint").textContent = o.hint || "";
+      g("cmd").textContent = o.command || "";                          // console mode: the engineer types this on the device
+      g("cmd").classList.toggle("hidden", !o.command);
+      plan(o);
+      const bx = g("btns");
+      bx.innerHTML = "";
+      o.choices.forEach(function (c, i) {
+        const b = el("button", "lf-btn" + (!o.auto && i === 0 ? " primary" : ""), (o.labels || {})[c] || c);
+        b.addEventListener("click", async function () {
+          bx.querySelectorAll("button").forEach(function (x) { x.disabled = true; });
+          try { await req("/api/conformance/answer", { job_id: jobId, prompt: o.id, answer: c }); }
+          catch (e) { alert("Answer not delivered: " + e.message); bx.querySelectorAll("button").forEach(function (x) { x.disabled = false; }); }
+        });
+        bx.appendChild(b);
+      });
+      box().classList.remove("hidden");
+      if (!timer) timer = setInterval(tick, 500);
+      tick();
+    }
+    function note(jobId, id, text) {                                    // e.g. another button than the one asked for
+      if (!cur || cur.jobId !== jobId || cur.id !== id) return;
+      const c = cur;
+      c.note = true;
+      wait(text, "other");
+      setTimeout(function () { c.note = false; if (cur === c) tick(); }, 4000);
+    }
+    function finish(jobId, id, answer) {
+      if (!cur || cur.jobId !== jobId || cur.id !== id) return;
+      done[cur.key] = true;
+      const c = cur;
+      cur = null;
+      g("btns").innerHTML = "";
+      if (c.auto) {
+        const ok = answer === "detected";
+        plan(c.o, ok ? "ok" : "other");
+        wait(ok ? "\u2714 Confirmed: " + c.o.title : answer ? "Noted. Moving on." : "Nothing was detected in time. Moving on.", ok ? "ok" : "other");
+      } else wait("Please wait...");
+      closing = setTimeout(close, 6000);                                // the next step normally replaces this at once
+    }
+    function close() {
+      clearTimeout(closing); clearInterval(timer); timer = null;
+      if (cur) done[cur.key] = true;
+      cur = null;
+      box().classList.add("hidden");
+    }
+    function closeJob(jobId) { if (shownJob === jobId) close(); }
+    let shownJob = null;
+    document.addEventListener("click", async function (e) {
+      if (!e.target || e.target.id !== "op_g_stop") return;
+      if (!shownJob || !window.confirm("Stop the test? Steps not yet done are reported as not run.")) return;
+      try { await req("/api/stop", { job_id: shownJob }); } catch (e) { alert("Could not stop the test: " + e.message); }
+    });
+    return { show: function (o, jobId, left) { shownJob = jobId; show(o, jobId, left); }, note: note, finish: finish, closeJob: closeJob };
+  })();
 
   // cfg: prefix (element ids), tool (job kind), test (summary.test), catalogUrl, what (wording)
   function panel(cfg) {
@@ -44,6 +140,7 @@
   let catalog = null;
   let currentJob = null;          // job id of the run being shown
   let currentPrompt = null;
+  let early = [];                 // events that came before the catalogue was loaded (page opened mid-run)
   function $(id) { return document.getElementById(id.replace(/^cf_/, cfg.prefix + "_")); }
 
   // ---------------------------------------------------------------- catalogue
@@ -63,6 +160,30 @@
       box.appendChild(lab);
     });
     renderCatalog();
+    applyScope();
+  }
+
+  // ---------------------------------------------------------------- scope: one choice instead of a tick per procedure
+  const SCOPES = {
+    auto: { operator: "none", pick: function (k, p) { return p.automation === "auto"; } },
+    full: { operator: "gui", pick: function () { return true; } },
+    buttons: { operator: "gui", pick: function (k) { return k === "sdp_records" || k === "buttons_ct"; } },
+  };
+  const SCOPE_NOTES = {
+    auto: "Checks the service records, the control connection, volume control, notifications and the remote-control keys.",
+    full: "Runs the automatic checks. The page then shows one step at a time: which button to press, then switching the device off and on. Each step is confirmed as soon as the device responds.",
+    buttons: "The page shows which button to press, one at a time, and confirms each one as soon as the device sends it.",
+    custom: "Tick the procedures to run.",
+  };
+  function applyScope() {
+    const sel = $("cf_scope");
+    if (!sel || !catalog) return;
+    const sc = SCOPES[sel.value];
+    $("cf_scope_note").textContent = SCOPE_NOTES[sel.value];
+    $("cf_custom").classList.toggle("hidden", !!sc);
+    if (!sc) return;
+    $("cf_procs").querySelectorAll("input").forEach(function (c) { c.checked = sc.pick(c.value, catalog.procedures[c.value]); });
+    $("cf_operator").value = sc.operator;
   }
 
   function renderCatalog() {
@@ -117,6 +238,7 @@
     const tb = $("cf_progress").querySelector("tbody");
     tb.innerHTML = "";
     catalog.order.forEach(function (k) {
+      if ($("cf_scope") && procs.indexOf(k) === -1) return;            // list only what was chosen
       const p = catalog.procedures[k];
       const tr = el("tr");
       tr.id = cfg.prefix + "_row_" + k;
@@ -134,6 +256,13 @@
     tr.cells[2].innerHTML = "";
     tr.cells[2].appendChild(badge(v));
     if (reason) tr.cells[3].appendChild(el("div", "cf-reason", reason));
+    const passed = tr.cells[3].querySelectorAll("div.ok");
+    if (v !== "running" && passed.length) {           // finished: passed checks fold into one line
+      const det = el("details");
+      det.appendChild(el("summary", null, passed.length + " check" + (passed.length === 1 ? "" : "s") + " passed"));
+      passed.forEach(function (d) { det.appendChild(d); });
+      tr.cells[3].insertBefore(det, tr.cells[3].firstChild);
+    }
   }
 
   function addCheck(o) {
@@ -145,7 +274,9 @@
   }
 
   // ---------------------------------------------------------------- prompts
-  function showPrompt(o) {
+  function showPrompt(o, left) {
+    if (o.title) { Guide.show(o, currentJob, left); return; }
+    if (currentPrompt === o.id) return;
     currentPrompt = o.id;
     $("cf_prompt_text").textContent = o.text;
     const bx = $("cf_prompt_btns");
@@ -174,7 +305,7 @@
     box.innerHTML = "";
     box.appendChild(el("h4", null, (o.pass ? "No failures" : "Failures found") + " - " + cfg.what + " run on " + o.addr));
     const ul = el("ul");
-    const v = o.verdicts || {};
+    const v = o.covered_verdicts || o.verdicts || {};                  // the cases BluForge can run, when the run reports them
     ul.appendChild(el("li", null, "SIG test cases: " + Object.keys(v).sort().map(function (k) { return k + " " + v[k]; }).join(", ")));
     (o.fail_reasons || []).forEach(function (r) { ul.appendChild(el("li", null, r)); });
     if (o.report) {
@@ -183,7 +314,7 @@
       a.href = reportUrl(o.report);
       a.target = "_blank"; a.rel = "noopener";
       li.appendChild(a);
-      if (hasPdf(o.report)) {
+      if (hasPdf(o.report, o)) {
         const pa = el("a", "lf-link", "PDF");
         pa.href = reportUrl(o.report, "report.pdf");
         pa.target = "_blank"; pa.rel = "noopener";
@@ -204,15 +335,28 @@
     const busy = (st.running || []).some(function (j) { return j.dev === h; });
     const off = !reserved || busy || !catalog;
     if ($("cf_start").disabled !== off) $("cf_start").disabled = off;
+    $("cf_clear").classList.toggle("hidden", (st.running || []).some(function (j) { return j.id === currentJob; }));   // not during a run
   }
 
-  BF.hooks.push(function (evt, kind) {
-    if (evt.type === "render") { enable(); return; }
+  // a page opened, refreshed or reconnected during a run: show the question that is waiting now
+  function resumePrompt() {
+    if (!catalog) return;
+    (BF.state().running || []).forEach(function (j) {
+      if (j.kind !== cfg.tool || !(j.prompts || []).length) return;
+      const live = (BF.state().running || []).some(function (r) { return r.id === currentJob; });
+      if (!live) prepareProgress(catalog.order, j.id);
+      if (j.id === currentJob) j.prompts.forEach(function (p) { if (p.title) showPrompt(p, p.left); else if (currentPrompt === null) showPrompt(p); });
+    });
+  }
+
+  function onEvent(evt, kind) {
+    if (evt.type === "render") { enable(); resumePrompt(); return; }
+    if (!catalog) { if (evt.type === "line" ? kind === cfg.tool : true) early.push([evt, kind]); return; }
     if (evt.type === "status" && evt.job && evt.job.kind === cfg.tool) {
       if (evt.event === "started" && evt.job.id !== currentJob) {
         prepareProgress(catalog ? catalog.order : [], evt.job.id);       // started from another browser
       }
-      if (evt.event === "finished" && evt.job.id === currentJob) hidePrompt();
+      if (evt.event === "finished" && evt.job.id === currentJob) { hidePrompt(); Guide.closeJob(currentJob); }
       return;
     }
     if (evt.type !== "line" || !evt.text || evt.text.charAt(0) !== "{") return;
@@ -225,13 +369,22 @@
     else if (o.m === "check") addCheck(o);
     else if (o.m === "proc_done") setVerdict(o.procedure, o.verdict, o.reason);
     else if (o.m === "prompt") showPrompt(o);
-    else if (o.m === "prompt_done" && o.id === currentPrompt) hidePrompt();
+    else if (o.m === "prompt_note") Guide.note(currentJob, o.id, o.text);
+    else if (o.m === "prompt_done") { if (o.id === currentPrompt) hidePrompt(); Guide.finish(currentJob, o.id, o.answer); }
     else if (o.m === "summary" && o.test === cfg.test) showSummary(o);
-  });
+  }
+  BF.hooks.push(onEvent);
 
+  if ($("cf_scope")) $("cf_scope").addEventListener("change", applyScope);
   $("cf_start").addEventListener("click", start);
   document.getElementById("c_dev").addEventListener("change", enable);
-  loadCatalog().then(enable);
+  loadCatalog().then(function () {
+    const q = early;
+    early = [];
+    if (catalog) q.forEach(function (e) { onEvent(e[0], e[1]); });
+    enable();
+    resumePrompt();
+  });
   }
 
   panel({ prefix: "cf", tool: "c_conformance", test: "conformance", catalogUrl: "/api/conformance/catalog",

@@ -17,14 +17,15 @@ the IDs (conf_ts_import.py can show the titles from the user's own copy of the t
 
 What BluForge can and cannot drive. BlueZ is the AVRCP stack on the tester side, so BluForge can make it connect and
 release the control channel, send PASS THROUGH commands (MediaControl1), set the absolute volume (MediaTransport1.Volume)
-and watch what BlueZ itself sends on connection (GetCapabilities(EVENTS_SUPPORTED), RegisterNotification). It cannot
-send UNIT INFO, SUBUNIT INFO, GetCapabilities(COMPANY_ID) or malformed commands; those test cases are listed as not
-covered with that reason. Every verdict rests on the HCI trace (what the DUT actually sent), never on BlueZ's state.
+and watch what BlueZ itself sends on connection (GetCapabilities(EVENTS_SUPPORTED), RegisterNotification). What BlueZ never
+sends (UNIT INFO, SUBUNIT INFO, GetCapabilities(COMPANY_ID), invalid commands) BluForge sends over its own control channel
+(avctp_raw.py, procedure protocol_commands). Every verdict rests on the HCI trace (what the DUT actually sent), never on BlueZ's state.
 """
 import conf_catalog as a2dp_cat
 import conf_runner as cr
 import conf_sdp
 import conf_trace as tr
+import avctp_raw
 import avrcp_checks
 
 PASS, FAIL, INCONC, NA, NOT_RUN, ERROR = cr.PASS, cr.FAIL, cr.INCONC, cr.NA, cr.NOT_RUN, cr.ERROR
@@ -59,6 +60,8 @@ S_GETCAP = SPEC + " section 6.4.1"
 S_NOTIFY = SPEC + " section 6.7.2"
 S_VOL = SPEC + " sections 6.13.2 and 6.13.3"
 S_VENDOR = SPEC + " section 4.3.1"
+S_INFO = SPEC + " section 4.2"
+S_INVALID = SPEC + " section 6.15"
 S_CONN = SPEC + " sections 4.1.1 and 4.1.2"
 
 
@@ -107,6 +110,11 @@ PROCEDURES = {
     "control_release_tester": {
         "title": "Control channel released by the tester", "automation": "auto", "spec": S_CONN,
         "summary": "Releases AVRCP from the tester and checks the AVCTP control channel is closed, then connects again."},
+    "protocol_commands": {
+        "title": "Information and invalid commands (TG)", "automation": "auto", "spec": S_INFO + ", " + S_INVALID,
+        "summary": "Over its own control channel BluForge sends what an ordinary phone rarely sends: UNIT INFO and SUBUNIT INFO, "
+                   "GetCapabilities(COMPANY_ID), and commands with an invalid capability, event, PDU ID or volume. The DUT must "
+                   "answer the valid ones and reject the invalid ones with the specified error."},
     "dut_initiated_connect": {
         "title": "Control channel set up by the DUT", "automation": "assisted", "spec": S_CONN,
         "summary": "With the link released, the operator makes the DUT connect. Checks the DUT opens the AVCTP control "
@@ -123,8 +131,8 @@ PROCEDURES = {
                    "invalid-profile (IPID) bit."},
 }
 ORDER = ["sdp_records", "control_connect_tester", "get_capabilities", "register_notification", "passthrough_tg",
-         "absolute_volume", "buttons_ct", "control_release_tester", "dut_initiated_connect", "dut_initiated_release",
-         "dut_commands"]
+         "absolute_volume", "buttons_ct", "control_release_tester", "protocol_commands", "dut_initiated_connect",
+         "dut_initiated_release", "dut_commands"]
 assert set(ORDER) == set(PROCEDURES)
 
 GROUPS = {
@@ -179,9 +187,14 @@ _COVERED = {
     "AVRCP/CT/CRC/BV-02-C": ("control_release_tester", ("tester", "RELEASE"), "exact", "full", ""),
     "AVRCP/CT/CRC/BV-01-C": ("dut_initiated_release", ("dut", "RELEASE"), "exact", "full", ""),
     "AVRCP/TG/CRC/BV-02-C": ("dut_initiated_release", ("dut", "RELEASE"), "exact", "full", ""),
-    "AVRCP/TG/CFG/BV-02-C": ("get_capabilities", ("tester", "GetCapabilities"), "group", "partial",
-                             "the test asks for COMPANY_ID; BlueZ asks for EVENTS_SUPPORTED, so the same response rules "
-                             "are judged on that answer"),
+    "AVRCP/TG/CFG/BV-02-C": ("protocol_commands", ("tester", "CAP:company"), "exact", "full", ""),
+    "AVRCP/TG/CFG/BI-01-C": ("protocol_commands", ("tester", "CAP:invalid"), "exact", "full", ""),
+    "AVRCP/TG/ICC/BV-01-C": ("protocol_commands", ("tester", "UNIT INFO"), "exact", "full", ""),
+    "AVRCP/TG/ICC/BV-02-C": ("protocol_commands", ("tester", "SUBUNIT INFO"), "exact", "full", ""),
+    "AVRCP/TG/NFY/BI-01-C": ("protocol_commands", ("tester", "EVENT:invalid"), "exact", "full", ""),
+    "AVRCP/TG/INV/BI-01-C": ("protocol_commands", ("tester", "PDU:invalid"), "exact", "full", ""),
+    "AVRCP/TG/VLH/BI-01-C": ("protocol_commands", ("tester", "VOL:short"), "exact", "full", ""),
+    "AVRCP/TG/VLH/BI-02-C": ("protocol_commands", ("tester", "VOL:topbit"), "exact", "full", ""),
     "AVRCP/TG/NFY/BV-02-C": ("register_notification", ("tester", "RegisterNotification"), "group", "partial",
                              "the test registers EVENT_TRACK_CHANGED; BluForge judges the INTERIM / CHANGED answers to "
                              "the events BlueZ registers (on a headset: VOLUME_CHANGED)"),
@@ -211,13 +224,16 @@ _COVERED = {
     "AVRCP/CT/ICC/BV-01-C": ("dut_commands", ("dut", "UNIT INFO"), "exact", "full", ""),
     "AVRCP/CT/ICC/BV-02-C": ("dut_commands", ("dut", "SUBUNIT INFO"), "exact", "full", ""),
 }
+# feature-dependent cases: no evidence = the DUT does not have the feature (SIG test case mapping table), so NOT APPLICABLE
+_FEATURE = {("tester", "CAP:company"): "GetCapabilities", ("tester", "CAP:invalid"): "GetCapabilities",
+            ("tester", "EVENT:invalid"): "notifications", ("tester", "PDU:invalid"): "track information (category 1)",
+            ("tester", "VOL:short"): "absolute volume", ("tester", "VOL:topbit"): "absolute volume"}
 # evidence that only exists if the DUT chooses to do it: no evidence = NOT RUN (not observed), not INCONCLUSIVE
 _PASSIVE = {("dut", "GetCapabilities"), ("dut", "RegisterNotification"), ("dut", "RegisterNotification:VOLUME_CHANGED"),
             ("dut", "SetAbsoluteVolume"), ("dut", "UNIT INFO"), ("dut", "SUBUNIT INFO"), ("dut", "VolumeChanged")}
 
-_RAW = "BlueZ only sends valid commands; needs BluForge's own AVCTP sender (AVRCP disabled in bluetoothd)"
+_RAW = "invalid command to a feature of a phone-type device (browsing, player settings, cover art) or to the tester's own Target"
 _REASONS = [
-    (("AVRCP/TG/ICC/",), "BlueZ never sends UNIT INFO / SUBUNIT INFO; needs BluForge's own AVCTP sender"),
     (("/BI-",), _RAW),
     (("AVRCP/TG/PTT/BV-03", "AVRCP/TG/PTT/BV-04"), "category 3 / 4 operation_ids cannot be sent through BlueZ"),
     (("AVRCP/TG/PTT/BV-05", "AVRCP/CT/PTT/BV-05", "AVRCP/CT/PTH/BV-02"), "press and hold is not run yet"),
@@ -413,11 +429,30 @@ class Ctx(cr.Ctx):
         super().__init__(*a, **k)
         self.connect_t = None              # start of the last tester-made connection (BlueZ's exchanges follow it)
 
+    def link_up(self, timeout=30, attempts=3):
+        """Connect; a DUT that misses one connection request (it listens only in short windows) is called again."""
+        for n in range(attempts):
+            try:
+                return self.st.connect_device(timeout)
+            except StationError:
+                if n == attempts - 1:
+                    raise
+                self.st.pump(1.0)
+
+    def steps(self):
+        out = [k["label"] for k in guided_keys(self.profile)] if "buttons_ct" in self.selected and self.profile["ct_record"] else []
+        dec = self.profile["declared"]
+        if "dut_initiated_connect" in self.selected and dec.get("dut_can_connect") is not False:
+            out.append(self.step_name(STEP_CONNECT, "Connect"))
+        if "dut_initiated_release" in self.selected and dec.get("dut_can_disconnect") is not False:
+            out.append(self.step_name(STEP_RELEASE, "Disconnect"))
+        return out
+
     def ensure_avrcp(self, timeout=20):
         if self.st.avrcp_connected():
             return
         if not self.st.connected():
-            self.st.connect_device(30)
+            self.link_up(30)
         if not self.st.wait(self.st.avrcp_connected, 8):
             self.st.connect_avrcp(timeout)
         if not self.st.wait(self.st.avrcp_connected, timeout):
@@ -483,9 +518,9 @@ def p_control_connect_tester(ctx):
     t0 = ctx.st.now()
     ctx.connect_t = t0
     try:
-        ctx.st.connect_device(30)
+        ctx.link_up(30)
     except StationError as e:
-        notes.append("connect: %s" % e)
+        raise Skip(INCONC, "the DUT did not answer the connection request (3 attempts: %s)" % e)
     up = ctx.st.wait(ctx.st.avrcp_connected, 15)
     ctx.st.pump(1.0)
     first = [c for c in ctx.decode().avctp_channels(ctx.st.addr) if c["opened_t"] and c["opened_t"] >= t0]
@@ -736,19 +771,86 @@ def p_absolute_volume(ctx):
     return checks, notes, {"steps": steps, "restored_volume": vol}
 
 
+STEP_CONNECT, STEP_RELEASE = cr.STEP_CONNECT, cr.STEP_RELEASE
+KEY_LABELS = {"PLAY": "Play", "PAUSE": "Pause", "STOP": "Stop", "FORWARD": "Next track", "BACKWARD": "Previous track",
+              "VOLUME_UP": "Volume up", "VOLUME_DOWN": "Volume down", "FAST_FORWARD": "Fast forward", "REWIND": "Rewind", "MUTE": "Mute"}
+GUIDED_KEYS = [
+    {"label": "Play / Pause", "action": "play", "keys": ("PLAY", "PAUSE", "STOP"), "cat": 1, "hint": "Usually the main or multi-function button, one short press."},
+    {"label": "Next track", "action": "next", "keys": ("FORWARD",), "cat": 1,
+     "hint": "If there is no separate button, see the device's manual: often hold volume +, or press play / pause twice."},
+    {"label": "Previous track", "action": "previous", "keys": ("BACKWARD",), "cat": 1,
+     "hint": "If there is no separate button, see the device's manual: often hold volume -, or press play / pause three times."},
+    {"label": "Volume up", "action": "volume_up", "keys": ("VOLUME_UP",), "cat": 2, "hint": "One short press."},
+    {"label": "Volume down", "action": "volume_down", "keys": ("VOLUME_DOWN",), "cat": 2, "hint": "One short press."},
+]
+KEY_STEP_S = 60
+
+
+def guided_keys(profile):
+    """The buttons to ask for: those of the categories the DUT's Controller claims, and volume when its Target has a volume."""
+    cats = set(profile["ct_categories"]) | ({2} if 2 in profile["tg_categories"] else set())
+    return [k for k in GUIDED_KEYS if k["cat"] in cats] or GUIDED_KEYS
+
+
+def _guide_buttons(ctx):
+    """Ask for one button at a time; each step ends by itself when the command arrives. -> [{button, result, received}]"""
+    out, unanswered = [], 0
+    for k in guided_keys(ctx.profile):
+        t1 = ctx.st.now()
+        seen, told = [], set()
+
+        def detect():
+            msgs = avrcp_msgs(ctx, t1) or []
+            for p in avrcp_checks.button_presses(msgs):
+                if p["released_after_s"] is None and ctx.st.now() - p["t"] < avrcp_checks.RELEASE_WITHIN_S + 0.5:
+                    continue                                  # still held down
+                if p["key"] in k["keys"]:
+                    seen.append(KEY_LABELS.get(p["key"], p["key"]))
+                    return True
+                if p["t"] not in told:
+                    told.add(p["t"])
+                    ctx.op.note("Received: %s. Please press %s." % (KEY_LABELS.get(p["key"], p["key"]), k["label"]))
+            if k["cat"] == 2:                                 # many devices change their own volume and report it instead
+                vol = [n for n in avrcp_checks.volume_notifications(msgs) if n["ctype"] == "CHANGED"]
+                if vol:
+                    seen.append("volume reported as %s of 127" % vol[-1]["volume"])
+                    return True
+            return False
+        try:
+            ans = ctx.act(k["action"], k["label"], "Press %s on the device once." % k["label"], ["nothing happened", "no such button"],
+                          detect, KEY_STEP_S, hint=k["hint"], labels={"nothing happened": "I pressed it, nothing happened",
+                                                                      "no such button": "My device has no such button"})
+        except Skip as e:                                     # this command could not be started: the next one may
+            out.append({"button": k["label"], "result": "not run", "received": e.reason})
+            continue
+        result = {Operator.DETECTED: "received", "no such button": "not on device", "nothing happened": "pressed, not received"}.get(
+            ans, "command run, nothing received" if ctx.op.control.mode == "ssh" else "no press detected")
+        out.append({"button": k["label"], "result": result, "received": seen[-1] if seen else ""})
+        unanswered = unanswered + 1 if ans is None and ctx.op.person else 0
+        if unanswered == 2:
+            ctx.operator_ready = "the operator stopped responding"
+            break
+        ctx.st.pump(1.2)                                      # time to read "Confirmed" on the screen
+    return out
+
+
 def p_buttons_ct(ctx):
     _need(ctx, "CT")
     if not ctx.op.present:
         raise Skip(NOT_RUN, "needs an operator to press the DUT's buttons")
     ctx.ensure_avrcp()
+    ctx.need_operator("to press the DUT's buttons")
+    if ctx.decode() is None:
+        raise Skip(INCONC, "no HCI trace")
+    ctx.ensure_avrcp()                                        # the DUT may have dropped the link while we waited
     t0 = ctx.st.now()
-    ans = ctx.op.ask("Press each media button on the DUT once, about a second apart: play/pause, next, previous, and "
-                     "volume up / down if it has them. Then press 'done' (or 'no buttons' if the DUT has none).",
-                     ["done", "no buttons"], timeout=180)
-    if ans == "no buttons":
+    guided = _guide_buttons(ctx)
+    if guided and all(g["result"] == "not on device" for g in guided):
         raise Skip(NA, "operator: the DUT has no media buttons")
-    if ans is None:
-        raise Skip(NOT_RUN, "no answer from the operator")
+    if guided and all(g["result"] == "not run" for g in guided):
+        raise Skip(NOT_RUN, guided[0]["received"])
+    if all(g["result"] == "no press detected" for g in guided):
+        raise Skip(NOT_RUN, "no button press was detected")
     ctx.st.pump(1.0)
     msgs = avrcp_msgs(ctx, t0)
     if msgs is None:
@@ -786,7 +888,10 @@ def p_buttons_ct(ctx):
     others = [k for k in seen if k not in avrcp_checks.CATEGORY_1 + avrcp_checks.CATEGORY_2]
     if others:
         notes.append("other operation_ids seen: %s" % ", ".join(others))
-    return checks, notes, {"keys_seen": seen, "presses": presses}
+    vols = {g["button"]: g["received"] for g in guided if g["result"] == "received" and g["received"].startswith("volume")}
+    if len(vols) == 2 and len(set(vols.values())) == 1:
+        notes.append("the DUT reported the same volume after Volume up and after Volume down (%s)" % list(vols.values())[0].replace("volume reported as ", ""))
+    return checks, notes, {"keys_seen": seen, "presses": presses, "guided": guided}
 
 
 def p_control_release_tester(ctx):
@@ -823,6 +928,95 @@ def p_control_release_tester(ctx):
     return checks, notes, {}
 
 
+def p_protocol_commands(ctx):
+    _need(ctx, "TG")
+    ver = version_tuple(ctx.profile.get("tg_version_raw"))
+    cats = ctx.profile["tg_categories"]
+    link = None
+    for attempt in range(2):
+        ctx.ensure_avrcp()                                    # the link is up and paired; then BlueZ lets go of the channel
+        ctx.st.disconnect_avrcp(15)
+        ctx.st.wait(lambda: not ctx.st.avrcp_connected(), 10)
+        ctx.st.pump(1.0)
+        try:
+            link = ctx.st.avctp_open()
+            break
+        except StationError as e:
+            why = str(e)
+    if link is None:
+        raise Skip(INCONC, "BluForge could not open its own control channel (%s): the DUT or the system's Bluetooth service "
+                           "holds it" % why)
+    checks, notes = [], []
+
+    def vend(ctype, pid, params):
+        return link.request(ctype, SUBUNIT_PANEL, tr.AVC_OP_VENDOR, avctp_raw.pdu(pid, params))
+
+    def seen(m):
+        if m is None:
+            return "no response within 2 s"
+        err = m.get("params") or b""
+        return m["ctype"] + (", error 0x%02x" % err[0] if m["ctype"] == "REJECTED" and err else "")
+
+    def rejected(name, m, code, spec, tag):
+        """REJECTED with exactly this error code."""
+        good = m is not None and m["ctype"] == "REJECTED" and (m.get("params") or b"")[:1] == bytes([code])
+        chk(checks, "%s: REJECTED with error 0x%02x (%s)" % (name, code, spec), good, seen(m), ("tester", tag))
+    try:
+        for name, op, operands in (("UNIT INFO", tr.AVC_OP_UNIT_INFO, b"\xff" * 5),
+                                   ("SUBUNIT INFO", tr.AVC_OP_SUBUNIT_INFO, b"\x07" + b"\xff" * 4)):
+            m = link.request("STATUS", SUBUNIT_UNIT, op, operands)
+            chk(checks, "%s answered (STABLE, 5 operands, %s)" % (name, S_INFO),
+                m is not None and m["ctype"] == "STABLE" and len(m["operands"]) == 5,
+                seen(m) + (", %s" % m["operands"].hex() if m else ""), ("tester", name))
+        if ver is None or ver >= (1, 3):
+            m = vend("STATUS", 0x10, bytes([tr.CAP_COMPANY_ID]))
+            if m is not None and m["ctype"] == "NOT_IMPLEMENTED" and 1 not in cats:
+                notes.append("GetCapabilities is not implemented (allowed without category 1)")
+            else:
+                ids = (m or {}).get("capabilities") or []
+                chk(checks, "GetCapabilities(COMPANY_ID): first ID is the Bluetooth SIG 0x001958 (%s)" % S_GETCAP,
+                    m is not None and m["ctype"] == "STABLE" and ids[:1] == [tr.BT_SIG_COMPANY.hex()],
+                    seen(m) + (", IDs %s" % ", ".join(ids) if ids else ""), ("tester", "CAP:company"))
+                rejected("GetCapabilities with an invalid capability (0x7F)", vend("STATUS", 0x10, b"\x7f"), 0x01, S_GETCAP, "CAP:invalid")
+            vol = None
+            reg = vend("NOTIFY", 0x31, bytes([tr.EVENT_VOLUME_CHANGED, 0, 0, 0, 0]))
+            if reg is not None and reg["ctype"] == "INTERIM":
+                vol = reg.get("volume")
+            if reg is None or reg["ctype"] != "NOT_IMPLEMENTED":
+                rejected("RegisterNotification with an invalid event (0xFF)", vend("NOTIFY", 0x31, b"\xff\0\0\0\0"), 0x01, S_NOTIFY, "EVENT:invalid")
+            m = vend("STATUS", 0xFF, b"")
+            if 1 in cats:
+                rejected("Unknown command (PDU ID 0xFF)", m, 0x00, S_INVALID, "PDU:invalid")
+            else:
+                notes.append("unknown command (PDU ID 0xFF): %s (not graded: the SIG test applies to a category 1 Target)" % seen(m))
+            if 2 in cats and (ver is None or ver >= (1, 4)):
+                m = vend("CONTROL", 0x50, b"")
+                chk(checks, "SetAbsoluteVolume without a value: refused (%s)" % S_VOL, m is not None and m["ctype"] == "REJECTED",
+                    seen(m), ("tester", "VOL:short"))
+                if m is not None and m["ctype"] == "REJECTED" and (m.get("params") or b"")[:1] != b"\x02":
+                    notes.append("SetAbsoluteVolume without a value: the test suite expects error 0x02 and only warns about another one")
+                if vol is None:
+                    chk(checks, "SetAbsoluteVolume with the reserved top bit set: answered with the top bit clear (%s)" % S_VOL, None,
+                        "the DUT did not report its volume, so no safe value to send", ("tester", "VOL:topbit"))
+                else:                                         # the DUT's own current volume, so nothing gets louder
+                    m = vend("CONTROL", 0x50, bytes([0x80 | vol]))
+                    chk(checks, "SetAbsoluteVolume with the reserved top bit set: answered with the top bit clear (%s)" % S_VOL,
+                        m is not None and m["ctype"] == "ACCEPTED" and m.get("param_len") == 1 and not m.get("volume_top_bit"),
+                        seen(m) + ("; sent 0x%02x, answered 0x%s" % (0x80 | vol, m["params"].hex()) if m and m.get("params") else ""), ("tester", "VOL:topbit"))
+                    if m is not None and m.get("volume") not in (None, vol):
+                        vend("CONTROL", 0x50, bytes([vol]))
+    except OSError as e:
+        chk(checks, "DUT keeps the control channel", False if checks else None, "%s" % e)
+    finally:
+        link.close()
+        ctx.st.pump(1.5)
+    try:
+        ctx.ensure_avrcp()
+    except StationError as e:
+        notes.append("reconnect after the test: %s" % e)
+    return checks, notes, {}
+
+
 def p_dut_initiated_connect(ctx):
     if not (ctx.profile["tg_record"] or ctx.profile["ct_record"]):
         raise Skip(NA, "no AVRCP record")
@@ -832,11 +1026,11 @@ def p_dut_initiated_connect(ctx):
         raise Skip(NA, "DUT profile: the DUT cannot initiate a connection")
     if ctx.decode() is None:
         raise Skip(INCONC, "no HCI trace")
+    ctx.need_operator("to make the DUT connect")
     ctx.ensure_disconnected()
     t0 = ctx.st.now()
-    ans = ctx.op.ask("Make the DUT connect to this unit now (for example take the earbuds out of the case, or switch "
-                     "the speaker off and on). Press 'done' once it is connected, or 'cannot' if it never connects "
-                     "by itself.", ["done", "cannot"], timeout=180)
+    ans = ctx.act("connect", ctx.step_name(STEP_CONNECT, "Connect"), cr.CONNECT_TEXT, ["cannot"], ctx.st.avrcp_connected, 120,
+                  cr.CONNECT_HINT, {"cannot": "It does not connect by itself"})
     if ans == "cannot":
         ctx.profile["declared"]["dut_can_connect"] = False
         raise Skip(NA, "operator: the DUT cannot initiate a connection")
@@ -864,18 +1058,23 @@ def p_dut_initiated_release(ctx):
         raise Skip(NA, "DUT profile: the DUT cannot initiate a disconnection")
     if ctx.decode() is None:
         raise Skip(INCONC, "no HCI trace")
+    ctx.need_operator("to make the DUT disconnect")
+    ctx.ensure_avrcp()
+    ctx.st.pump(5.0)                                          # this unit's audio server may restart the stream after a connection
     ctx.ensure_avrcp()
     t0 = ctx.st.now()
-    ans = ctx.op.ask("Make the DUT disconnect now (for example put the earbuds back in the case, or switch the speaker "
-                     "off). Press 'done' once it has disconnected, or 'cannot'.", ["done", "cannot"], timeout=180)
+
+    ans = ctx.act("disconnect", ctx.step_name(STEP_RELEASE, "Disconnect"), cr.RELEASE_TEXT, ["cannot"],
+                  lambda: ctx.released_by_dut(t0, lambda d: d.avctp_channels(ctx.st.addr)), 90, cr.RELEASE_HINT,
+                  {"cannot": "The device cannot be switched off"})
     if ans == "cannot":
         ctx.profile["declared"]["dut_can_disconnect"] = False
         raise Skip(NA, "operator: the DUT cannot initiate a disconnection")
     checks, notes = [], []
-    ctx.st.wait(lambda: not ctx.st.avrcp_connected(), 30)
     ctx.st.pump(1.0)
     dec = ctx.decode()
     chans = [c for c in dec.avctp_channels(ctx.st.addr) if c["closed_t"] and c["closed_t"] >= t0]
+    chans = [c for c in chans if c["closed_by"] == "dut"] or chans
     hs = dut_handles(dec, ctx.st.addr)
     acl = [d for d in dec.disconnects if d["t"] >= t0 and d["handle"] in hs]
     tag = ("dut", "RELEASE")
@@ -943,7 +1142,8 @@ def p_dut_commands(ctx):
 PROCS = {"sdp_records": p_sdp_records, "control_connect_tester": p_control_connect_tester,
          "get_capabilities": p_get_capabilities, "register_notification": p_register_notification,
          "passthrough_tg": p_passthrough_tg, "absolute_volume": p_absolute_volume, "buttons_ct": p_buttons_ct,
-         "control_release_tester": p_control_release_tester, "dut_initiated_connect": p_dut_initiated_connect,
+         "control_release_tester": p_control_release_tester, "protocol_commands": p_protocol_commands,
+         "dut_initiated_connect": p_dut_initiated_connect,
          "dut_initiated_release": p_dut_initiated_release, "dut_commands": p_dut_commands}
 assert set(PROCS) == set(PROCEDURES)
 
@@ -961,11 +1161,18 @@ def run(station, operator, procedures=None, declared=None, say=None, emit=None):
     profile = new_profile(station.addr, declared)
     profile["name"] = station.alias()
     ctx = Ctx(station, operator, profile, say, emit)
+    ctx.selected = selected
     results = {}
     for p in ORDER:
         title = PROCEDURES[p]["title"]
         if p not in selected or station.stopped():
             why = "not selected" if p not in selected else "run stopped"
+            results[p] = {"procedure": p, "verdict": NOT_RUN, "reason": why, "checks": [], "notes": [], "title": title}
+            emit(m="proc_done", procedure=p, verdict=NOT_RUN, reason=why)
+            continue
+        if p != "sdp_records" and profile["tg_record"] is None and profile["ct_record"] is None:
+            # the records were never read: nothing is known about the DUT, so nothing may be called "not applicable"
+            why = "the DUT's service records could not be read"
             results[p] = {"procedure": p, "verdict": NOT_RUN, "reason": why, "checks": [], "notes": [], "title": title}
             emit(m="proc_done", procedure=p, verdict=NOT_RUN, reason=why)
             continue
@@ -1043,6 +1250,8 @@ def testcase_verdicts(results, profile):
         cats = profile.get("%s_categories" % role) if profile.get("%s_record" % role) else None
         if not cs and cat and cats is not None and cat not in cats:
             row.update(verdict=NA, basis="the DUT's %s record does not claim category %d" % (e["role"], cat))
+        elif not cs and e["tag"] in _FEATURE:
+            row.update(verdict=NA, basis="the DUT does not have this feature: %s" % _FEATURE[e["tag"]])
         elif not cs:
             passive = e["tag"] in _PASSIVE
             row.update(verdict=NOT_RUN if passive else INCONC,

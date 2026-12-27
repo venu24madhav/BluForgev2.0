@@ -30,6 +30,7 @@ There is no login: anyone who can reach the port can use the page and the API (s
 Run as root (bluforge_cli.py needs raw HCI):  python3 server.py [--port 5480]
 """
 import argparse
+import datetime
 import json
 import secrets
 from version import __version__, RESULT_SCHEMA
@@ -57,6 +58,7 @@ from cluster import LOCAL_HEADER
 
 CLUSTER = None         # set in main(): a cluster.Cluster when this server should also show its resources' radios
 import avrcp_conf
+import dut_control
 import hfp_conf
 LICENSE = bt_license.LicenseCheck(mode="off")    # replaced in main(); 'off' keeps imports and the tests license-free
 import conf_catalog
@@ -107,9 +109,27 @@ class Job:
         self.exit_code = None
         self.devices = {}       # sniff --survey: addr -> latest device record
         self.stats = None
+        self.prompts = {}       # operator prompts open now: id -> prompt (a page opened or refreshed mid-run shows them)
+
+    def track_prompt(self, text):
+        try:
+            o = json.loads(text)
+        except ValueError:
+            return
+        if not isinstance(o, dict):
+            return
+        if o.get("m") == "prompt":
+            self.prompts[o.get("id")] = dict(o, asked=time.time())
+        elif o.get("m") == "prompt_done":
+            self.prompts.pop(o.get("id"), None)
+
+    def open_prompts(self):
+        now = time.time()
+        return [dict(p, left=max(0, round(p["asked"] + (p.get("timeout") or 0) - now))) for p in list(self.prompts.values())]
 
     def status(self):
         return {
+            "prompts": self.open_prompts() if self.stopped is None else [],
             "id": self.id, "kind": self.kind, "dev": self.dev,
             "hci": "hci%d" % self.dev,
             "running": self.proc is not None and self.proc.poll() is None,
@@ -242,9 +262,9 @@ class Jobs:
         LICENSE.licensed()          # read the license count now if it is stale, so the check below never waits under the lock
         with self.lock:
             if kind in BLE_KINDS and dev in self.reserved:
-                return False, "hci%d is reserved for Bluetooth Classic - release it on the Classic tab first" % dev, None
+                return False, "hci%d is reserved for Bluetooth Classic - release it on the Bluetooth Classic Profile Tests tab first" % dev, None
             if kind in CLASSIC_JOB_KINDS and dev not in self.reserved:
-                return False, "hci%d is not reserved for Classic - reserve it on the Classic tab first" % dev, None
+                return False, "hci%d is not reserved for Classic - reserve it on the Bluetooth Classic Profile Tests tab first" % dev, None
             if dev in self.by_dev:
                 return False, "hci%d is already running job %s" % (dev, self.by_dev[dev]), None
             # per-radio Bluetooth license (APortsBT): a radio counts only while a job runs on it (bt_license.py)
@@ -297,6 +317,8 @@ class Jobs:
                         continue
                     if obj and obj.get("m") == "warn":
                         text = "[!] " + str(obj.get("msg"))
+                if job.kind in OPERATOR_KINDS and text.startswith("{") and '"prompt' in text:
+                    job.track_prompt(text)
                 # 1 Hz Classic metric samples would evict real history from the
                 # replay backlog within minutes; results are saved to disk anyway.
                 self.publish({"type": "line", "job_id": job.id, "dev": job.dev, "text": text,
@@ -661,6 +683,13 @@ def _classic_base(dev):
 SAFE_NOTE = re.compile(r"[A-Za-z0-9 .,:;()+/#_-]{1,120}")
 
 
+def _dut(a, p):
+    """The device under test (type, and how its own actions are started), validated here and again by the job."""
+    cfg = dut_control.parse(p.get("dut"))
+    if cfg:
+        a += ["--dut", json.dumps(cfg)]
+
+
 def build_classic_argv(name, dev, p):
     """Argv for a Classic one-shot action or long-running job. Every value is
     validated/typed here, so nothing from the browser reaches a shell or the
@@ -817,6 +846,8 @@ def build_classic_argv(name, dev, p):
             if not isinstance(v, bool):
                 raise ValueError("DUT profile value for %s must be true, false or null" % k)
             a += ["--declare", "%s=%s" % (k, "yes" if v else "no")]
+        _opt(a, "--level", _num(p.get("level"), "level %", 1, 100))
+        _dut(a, p)
         _flag(a, "--no-trace", p.get("no_trace") is True)
         _opt(a, "--latency", _num(p.get("latency"), "latency ms", 20, 2000))
         return a
@@ -841,6 +872,7 @@ def build_classic_argv(name, dev, p):
             if not isinstance(v, bool):
                 raise ValueError("DUT profile value for %s must be true, false or null" % k)
             a += ["--declare", "%s=%s" % (k, "yes" if v else "no")]
+        _dut(a, p)
         _flag(a, "--no-trace", p.get("no_trace") is True)
         return a
     if name == "c_cycle":
@@ -862,6 +894,18 @@ def run_classic_action(dev, action, params):
     plus the progress log. Serialised per radio."""
     if dev not in all_hci():
         return 400, {"ok": False, "error": "hci%d is not a controller on this unit" % dev}
+    if action in ("dut-key", "dut-check"):                # SSH access to a device without buttons; no radio is used
+        try:
+            if action == "dut-key":
+                return 200, {"ok": True, "key": dut_control.public_key()}
+            cfg = dut_control.parse(params.get("dut"))
+            if not cfg or cfg["control"] != "ssh":
+                raise ValueError("SSH control is not selected")
+            dut_control.public_key()
+            res = dut_control.check(cfg, _addr(params) if params.get("addr") else None)
+            return (200 if res["ok"] else 422), res
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as e:
+            return 400, {"ok": False, "error": str(e)}
     if dev not in JOBS.reserved:
         return 409, {"ok": False, "error": "hci%d is not reserved for Classic - reserve it first" % dev}
     running = JOBS.classic_job_on(dev)
@@ -1033,6 +1077,38 @@ def hfp_conformance_catalog():
                                  for e in hfp_conf.CATALOG.values()), key=lambda e: e["id"]),
             "groups": hfp_conf.GROUPS, "summary": hfp_conf.summary(),
             "test_suites": hfp_conf.TEST_SUITES, "imported": conf_ts_import.load_meta()}
+
+
+A2DP_PART = re.compile(r"^((?:\d+__)?)(\d{8}-\d{6})_(a2dpseries|conformance)_([0-9A-F]{12})\.json$")
+A2DP_PART_MAX_H = 24          # the two parts of one A2DP report are at most this far apart
+
+
+def a2dp_partner(name, names):
+    """The file in `names` with the other part of the A2DP report of `name` (streaming runs <-> profile checks): same unit, same
+    device, closest in time. None when there is none within a day. The result of a run plays no part in the choice."""
+    m = A2DP_PART.match(name)
+    if not m:
+        return None
+    when = lambda s: datetime.datetime.strptime(s, "%Y%m%d-%H%M%S")  # noqa: E731
+    best = None
+    for n in names:
+        x = A2DP_PART.match(n or "")
+        if not x or x.group(3) == m.group(3) or (x.group(1), x.group(4)) != (m.group(1), m.group(4)):
+            continue
+        try:
+            gap = abs((when(x.group(2)) - when(m.group(2))).total_seconds())
+        except ValueError:
+            continue
+        if gap <= A2DP_PART_MAX_H * 3600 and (best is None or (gap, n) < best):
+            best = (gap, n)
+    return best[1] if best else None
+
+
+def result_names():
+    try:
+        return os.listdir(RESULTS_DIR)
+    except OSError:
+        return []
 
 
 def conformance_file(folder, name):
@@ -1247,6 +1323,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_static("classic.js", "application/javascript; charset=utf-8")
         elif path == "/conformance.js":
             self._send_static("conformance.js", "application/javascript; charset=utf-8")
+        elif path == "/quick.js":
+            self._send_static("quick.js", "application/javascript; charset=utf-8")
         elif path.startswith("/assets/"):
             name = os.path.basename(path)
             ctype = "image/svg+xml" if name.endswith(".svg") else \
@@ -1281,6 +1359,8 @@ class Handler(BaseHTTPRequestHandler):
             self._classic_compare(path, merged)
         elif path.startswith("/api/classic/result/"):
             name = os.path.basename(path)
+            if name.endswith(".pcap"):                                    # the packet capture of an A2DP run
+                return self._send_capture(name, merged, RESULTS_DIR)
             if merged:
                 got = cluster_safe(CLUSTER.fetch_result, None, name)       # a result file that lives on a resource
                 if got is not None:
@@ -1312,6 +1392,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, hfp_conformance_catalog())
         elif path.startswith("/api/conformance/run/"):
             parts = path.split("/")
+            if len(parts) == 6 and self._a2dp_checks_report(parts[4], parts[5]):
+                return
             hit = conformance_file(parts[4], parts[5]) if len(parts) == 6 else None
             if hit is None and merged and len(parts) == 6 and CONF_FOLDER_RE.match(parts[4]) and parts[5] in CONF_FILES:
                 got = cluster_safe(CLUSTER.fetch_conformance, None, parts[4], parts[5])   # the run was on a resource
@@ -1384,13 +1466,68 @@ class Handler(BaseHTTPRequestHandler):
         st, cbytes = self._read_result(base + ".csv", merged)
         try:
             body, ctype, fname = bluforge_report.make(jbytes, cbytes if st == 200 else None, fmt,
-                                                      source_name=re.sub(r"^\d+__", "", base) + ".json")
+                                                      source_name=re.sub(r"^\d+__", "", base) + ".json",
+                                                      checks=self._a2dp_checks_for(base + ".json", merged),
+                                                      trace=self._a2dp_trace_for(base + ".json"))
         except bluforge_report.ReportError as e:
             return self._send(422, {"error": str(e)})
         except Exception as e:                                       # a result of a shape nobody foresaw must not take the page down
             print("[!] report %s: %s" % (base, e), file=sys.stderr, flush=True)
             return self._send(500, {"error": "the report could not be built (%s)" % e})
         self._send_report(body, ctype, fname, fmt)
+
+    def _a2dp_checks_for(self, name, merged):
+        """report.json (dict) of the A2DP profile checks that belong to a series, or None."""
+        m = A2DP_PART.match(name)
+        if not m or m.group(3) != "a2dpseries":
+            return None
+        names = result_names()
+        if m.group(1) and merged:
+            names = [x.get("file") for x in cluster_safe(CLUSTER.merge_results, [], [], 400)]
+        n = A2DP_PART.match(a2dp_partner(name, names) or "")
+        if not n:
+            return None
+        folder, raw = "%s_%s" % (n.group(2), n.group(4)), None
+        if m.group(1):
+            got = cluster_safe(CLUSTER.fetch_conformance, None, folder, "report.json")
+            raw = got[2] if got else None
+        else:
+            hit = conformance_file(folder, "report.json")
+            if hit:
+                with open(hit[0], "rb") as f:
+                    raw = f.read()
+        try:
+            return json.loads(raw) if raw else None
+        except ValueError:
+            return None
+
+    def _a2dp_trace_for(self, name):
+        """The packet capture of the profile checks of this unit that belong to a series, or None."""
+        m = A2DP_PART.match(name)
+        n = A2DP_PART.match(a2dp_partner(name, result_names()) or "") if m and m.group(3) == "a2dpseries" and not m.group(1) else None
+        hit = conformance_file("%s_%s" % (n.group(2), n.group(4)), "trace.btsnoop") if n else None
+        return hit[0] if hit else None
+
+    def _a2dp_checks_report(self, folder, name):
+        """The A2DP report opened from a profile checks run of this unit: built now, so it has the streaming runs too. False when it
+        is not such a run or cannot be built; the file saved with the run is served then."""
+        fmt = {"report.html": "html", "report.pdf": "pdf"}.get(name)
+        hit = conformance_file(folder, "report.json") if fmt and not folder.endswith(("_avrcp", "_hfp")) else None
+        if not hit:
+            return False
+        try:
+            with open(hit[0], encoding="utf-8") as f:
+                checks = json.load(f)
+            stamp, addr = folder.split("_")
+            other = a2dp_partner("%s_conformance_%s.json" % (stamp, addr), result_names())
+            st, series = self._read_result(other, False) if other else (404, None)
+            body, ctype, fname = bluforge_report.make_a2dp_checks(checks, series if st == 200 else None, fmt, source_name=other,
+                                                                    trace=(conformance_file(folder, "trace.btsnoop") or [None])[0])
+        except Exception as e:
+            print("[!] A2DP report %s: %s" % (folder, e), file=sys.stderr, flush=True)
+            return False
+        self._send_report(body, ctype, fname, fmt)
+        return True
 
     def _classic_compare(self, path, merged):
         """Before/after comparison of two A2DP test series: /api/classic/compare/<series A>/<series B>.html|pdf."""
@@ -1431,10 +1568,10 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             pass
 
-    def _send_capture(self, name, merged):
-        """Download one sniff capture (.pcap). Also fine while the job is still writing it: the file always ends on a whole record."""
+    def _send_capture(self, name, merged, folder=None):
+        """Download one capture (.pcap): of a sniff job, or of a Classic run (folder = the results folder). Also fine while the job is still writing it: the file always ends on a whole record."""
         if merged:
-            got = cluster_safe(CLUSTER.fetch_capture, None, name)         # a capture that lives on a resource
+            got = cluster_safe(CLUSTER.fetch_result if folder else CLUSTER.fetch_capture, None, name)         # a capture that lives on a resource
             if got is not None:
                 st, hdr, data = got
                 self.send_response(st)
@@ -1445,7 +1582,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(data)
                 return
-        full = os.path.join(CAPTURE_DIR, name)
+        full = os.path.join(folder or CAPTURE_DIR, name)
         if not SAFE_CAPTURE.match(name) or not os.path.isfile(full):
             return self._send(404, {"error": "no such capture"})
         try:

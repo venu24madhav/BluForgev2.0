@@ -68,7 +68,7 @@ python3 src/bluforge_classic.py --hci 2 conformance 5C:35:89:B4:55:93 --operator
 | `--overrides file.json` | reviewer's mapping file (section 6) |
 | `--no-trace` | do not record HCI (protocol checks become INCONCLUSIVE) |
 
-**Output** (`logs/conformance/<stamp>_<ADDR>/`): `report.html`, `report.json`, `testcases.csv`, `trace.btsnoop`
+**Output** (`logs/conformance/<stamp>_<ADDR>/`): `report.html` and `report.pdf` (opened from the page, they also show the streaming runs of the same device from the same day), `report.json`, `testcases.csv`, `trace.btsnoop`
 (open with Wireshark or `btmon -r`). A summary also goes to `logs/classic/` so the run appears in the results list.
 
 ## 4. Procedures

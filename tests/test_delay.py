@@ -701,6 +701,15 @@ class FakeMeter:
     avdtp = None
     start_rep = None
 
+    def start_sizes(self):
+        pass
+
+    def size_range(self, handles=None):
+        return None
+
+    def link_report(self, addr):
+        return None
+
     def activity_report(self):
         return self.activity
 

@@ -32,7 +32,7 @@ not a qualification result. Only the SIG test-case IDs are used; the procedures 
    disconnect. With **none**, those assisted procedures are skipped (NOT RUN).
 4. When it is done, open the report (HTML), or download the trace (`trace.btsnoop`, opens in Wireshark).
 
-Results are saved in `logs/conformance/<time>_<ADDRESS>_avrcp/` (report.json, report.html, testcases.csv,
+Results are saved in `logs/conformance/<time>_<ADDRESS>_avrcp/` (report.json, report.html, report.pdf, testcases.csv,
 trace.btsnoop). Command line: `bluforge_classic.py --hci 0 avrcp-conformance <ADDRESS> [--procedures ...]
 [--operator none|tty|gui]`.
 

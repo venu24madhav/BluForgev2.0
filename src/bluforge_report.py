@@ -14,6 +14,8 @@ Standard library only: the PDF is written by pdf_writer.py, the HTML is one self
 import json
 
 import report_a2dp
+import report_a2dp_combined
+import report_a2dp_customer
 import report_a2dp_series
 import report_profiles
 import report_render
@@ -33,19 +35,45 @@ def test_kind(json_bytes):
         return None
 
 
-def make(json_bytes, csv_bytes=None, fmt="html", now=None, source_name=None):
-    """(body bytes, Content-Type, suggested file name) for a result file. Raises ReportError when no report can be made."""
+def make(json_bytes, csv_bytes=None, fmt="html", now=None, source_name=None, checks=None, trace=None):
+    """(body bytes, Content-Type, suggested file name) for a result file. Raises ReportError when no report can be made.
+    A2DP runs give the customer report (report_a2dp_customer.py). checks: the report.json (dict) of the profile checks of the same
+    device; trace: path of their packet capture, used when the runs hold no packet counts of their own."""
     if fmt not in FORMATS:
         raise ReportError("unknown report format %r (use html or pdf)" % (fmt,))
-    build = BUILDERS.get(test_kind(json_bytes))
+    kind = test_kind(json_bytes)
+    build = BUILDERS.get(kind)
     if build is None:
         build = report_a2dp.build                    # it raises the precise reason (not JSON, not a result, no report for this test yet)
-    model = build(json_bytes, csv_bytes, now=now, source_name=source_name)
-    if fmt == "html":
-        body = report_render.render_html(model).encode("utf-8")
+    if kind in ("a2dp_series", "a2dp"):
+        try:
+            series = report_a2dp_customer.as_series(json_bytes, csv_bytes) if kind == "a2dp" else json_bytes
+            return _customer(series, checks, trace, fmt, now)
+        except report_a2dp_customer.NoRuns:          # no run gave data: there are no KPIs to show, only what went wrong
+            pass
+    if kind == "a2dp_series":
+        model = report_a2dp_combined.build(json_bytes, checks, now=now, source_name=source_name)
     else:
-        body = report_render.render_pdf(model, now=now)
+        model = build(json_bytes, csv_bytes, now=now, source_name=source_name)
+    return _render(model, fmt, now), FORMATS[fmt], "%s.%s" % (model["filename"], fmt)
+
+
+def _customer(series, checks, trace, fmt, now):
+    model = report_a2dp_customer.build(series, checks or {}, trace)
+    body = report_a2dp_customer.render_html(model).encode("utf-8") if fmt == "html" else report_a2dp_customer.render_pdf(model, now=now)[0]
     return body, FORMATS[fmt], "%s.%s" % (model["filename"], fmt)
+
+
+def make_a2dp_checks(checks, series=None, fmt="html", now=None, source_name=None, trace=None):
+    """The same A2DP report, asked for from the side of the profile checks; series = the bytes of the streaming runs, or None (then
+    the report of the checks alone)."""
+    if series:
+        try:
+            return _customer(series, checks, trace, fmt, now)
+        except report_a2dp_customer.NoRuns:
+            pass
+    model = report_a2dp_combined.build(series, checks, now=now, source_name=source_name)
+    return _render(model, fmt, now), FORMATS[fmt], "%s.%s" % (model["filename"], fmt)
 
 
 def _render(model, fmt, now):

@@ -10,6 +10,8 @@ import unittest
 import _path  # noqa: F401
 import conf_catalog as cat
 import conf_report
+import report_a2dp_conf
+import report_render
 import conf_runner as cr
 import conf_station
 import conf_trace as tr
@@ -41,6 +43,8 @@ class FakeDut:
     sdp = SDP_OK
     sbc_caps = SBC_CAPS_FULL
     delay_reporting = True
+    connects_as_source = False              # a device that is source and sink, and opens the stream the other way round
+    delay_ticks = 1200
     reject_start = False
     answers_connect = True          # does it react to "make the DUT connect"?
     closes_with_avdtp = True
@@ -105,14 +109,14 @@ class FakeStation:
         else:
             self._open("dut", 0x50, 0x60)
             self.sig = (0x60, 0x50)
-            self._cmd("dut", "DISCOVER", rparams=bytes([3 << 2, 0x00]))
+            self._cmd("dut", "DISCOVER", rparams=bytes([3 << 2, 0x08 if self.dut.connects_as_source else 0x00]))
             self._cmd("dut", "GET_CAPABILITIES", bytes([3 << 2]), rparams=bytes([1, 0, 7, 6, 0, 0, 0xFF, 0xFF, 2, 53]))
             self._cmd("dut", "SET_CONFIGURATION", bytes([3 << 2, 1 << 2, 1, 0, 7, 6, 0, 0]) + CONF)
             self._cmd("dut", "OPEN", bytes([3 << 2]))
             self._open("dut", 0x52, 0x62)
         self.media_dut_cid = 0x43 if initiator == "tester" else 0x52
         if self.dut.delay_reporting:
-            self._cmd("dut", "DELAYREPORT", bytes([3 << 2]) + struct.pack(">H", 1200))
+            self._cmd("dut", "DELAYREPORT", bytes([3 << 2]) + struct.pack(">H", self.dut.delay_ticks))
         self.tp = {"state": "idle", "codec": "SBC", "config_hex": CONF.hex(), "delay_ms": 120.0 if
                    self.dut.delay_reporting else None}
 
@@ -234,14 +238,16 @@ def operator_for(st, side_ok=True, clean=True, can_connect=True):
             return "right"
         if "steady tone" in t:
             return "yes" if clean else "no"
-        if "DUT connect" in t:
+        if "start" in prompt["choices"]:
+            return "start"
+        if "then switch it on" in t:
             if not can_connect:
                 return "cannot"
             st.dut_connects()
-            return "done"
-        if "DUT disconnect" in t:
+            return cr.Operator.DETECTED if prompt["detect"]() is True else None
+        if "leave it off" in t:
             st.dut_disconnects()
-            return "done"
+            return cr.Operator.DETECTED if prompt["detect"]() is True else None
         return None
     return cr.Operator(ask)
 
@@ -276,7 +282,7 @@ class RunnerEndToEnd(unittest.TestCase):
         self.assertFalse(tc(r, "A2DP/SNK/SET/BV-01-C")["partial"])
         self.assertEqual(tc(r, "A2DP/SNK/SET/BV-01-C")["coverage"], "full")
         self.assertEqual(tc(r, "A2DP/SNK/AS/BV-01-C")["coverage"], "partial")
-        self.assertEqual(len(r["prompts"]), 5)
+        self.assertEqual(len(r["prompts"]), 6)                     # one "go to the device", then five steps
 
     def test_start_rejected_fails_the_right_cases(self):
         d = FakeDut()
@@ -322,6 +328,22 @@ class RunnerEndToEnd(unittest.TestCase):
         _, r = self.run_it(d)
         self.assertEqual(r["procedures"]["sdp_record"]["verdict"], cr.FAIL)
         self.assertEqual({x["verdict"] for p, x in r["procedures"].items() if p != "sdp_record"}, {cr.NA})
+
+    def test_device_connecting_as_source_proves_nothing_about_its_sink(self):
+        d = FakeDut()
+        d.connects_as_source = True
+        _st, r = self.run_it(d)
+        p = r["procedures"]["dut_initiated_setup"]
+        self.assertEqual(p["verdict"], cr.INCONC)
+        self.assertIn("music source", p["reason"])
+        self.assertNotEqual(tc(r, "AVDTP/SNK/INT/SIG/SMG/BV-05-C")["verdict"], cr.PASS)
+
+    def test_zero_delay_is_noted_not_failed(self):
+        d = FakeDut()
+        d.delay_ticks = 0
+        _st, r = self.run_it(d)
+        self.assertEqual(r["procedures"]["delay_reporting"]["verdict"], cr.PASS)
+        self.assertIn("0 ms", " ".join(r["procedures"]["delay_reporting"]["notes"]))
 
     def test_no_delay_reporting_is_not_applicable(self):
         d = FakeDut()
@@ -403,14 +425,15 @@ class Report(unittest.TestCase):
         rep = conf_report.build(r, meta)
         with tempfile.TemporaryDirectory() as d:
             folder, summary = conf_report.save(rep, d, rec)
-            for f in ("report.html", "report.json", "testcases.csv", "trace.btsnoop"):
+            for f in ("report.html", "report.pdf", "report.json", "testcases.csv", "trace.btsnoop"):
                 self.assertTrue(os.path.getsize(os.path.join(folder, f)) > 0, f)
             self.assertTrue(summary["pass"])
+            self.assertIs(summary["pdf"], True)
             with open(os.path.join(d, "classic", "20261206-120000_conformance_%s.json" % DUT.replace(":", ""))) as f:
                 self.assertEqual(json.load(f)["summary"]["test"], "conformance")
-            with open(os.path.join(folder, "report.html")) as f:
+            with open(os.path.join(folder, "report.html"), encoding="utf-8") as f:
                 page = f.read()
-            self.assertIn("not a Bluetooth SIG Validated Test System", page)
+            self.assertNotIn("not a Bluetooth SIG Validated Test System", page)
             self.assertIn("AVDTP/SNK/ACP/SIG/SMG/BV-18-C", page)
             with open(os.path.join(folder, "testcases.csv")) as f:
                 rows = f.read().splitlines()
@@ -423,7 +446,7 @@ class Report(unittest.TestCase):
         r = cr.run(st, cr.Operator(None), ["sdp_record"])
         r["profile"]["name"] = "<script>x</script>"
         rep = conf_report.build(r, {"addr": DUT, "hci": 1})
-        page = conf_report.html_bytes(rep).decode()
+        page = report_render.render_html(report_a2dp_conf.build(rep))
         self.assertNotIn("<script>x", page)
 
     def test_failing_run_summary(self):

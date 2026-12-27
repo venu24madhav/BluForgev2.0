@@ -23,7 +23,14 @@
   };
   // A radio is one number. The radios of the unit serving this page keep their plain hci number; every other unit of a LANforge
   // cluster owns a block of 100 (resource 1.2 might be 100..131). The server names them ("1.2.hci1"); a lone unit keeps "hci1".
-  function devLabel(dev) { const l = (STATE.labels || {})[String(dev)]; return l || "hci" + dev; }
+  // The page names radios bluphy1, bluphy2, ... (hci0 is bluphy1), like LANforge's wiphy names. Only the display changes:
+  // the server, the API, the logs, the reports and the command line keep the controller's own name (hciN).
+  // On a cluster the resource prefix stays: 1.2.hci0 -> 1.2.bluphy1.
+  function radioName(label) {
+    const m = /^(?:(.*)\.)?hci(\d+)$/.exec(label);
+    return m ? (m[1] ? m[1] + "." : "") + "bluphy" + (parseInt(m[2], 10) + 1) : label;
+  }
+  function devLabel(dev) { const l = (STATE.labels || {})[String(dev)]; return radioName(l || "hci" + dev); }
   function unitBlock(dev) { return Math.floor(dev / 100); }
   function unitOfBlock(block) { return (STATE.units || []).find(function (u) { return u.base === block * 100; }) || null; }
   BF.label = devLabel;
@@ -98,13 +105,10 @@
         if (firstFree) sel.value = firstFree.value;
       }
     });
-    populateInterfereChecks();
     populateRadioChecks("adv_dev_checks");
   }
 
-  function populateInterfereChecks() { populateRadioChecks("if_dev_checks"); }
-
-  // One checkbox per radio, shared by the tabs that can run on several radios at once (Interference, Advertise).
+  // One checkbox per radio, for the sections that can run on several radios at once (BLE advertisements).
   function populateRadioChecks(boxId) {
     const box = $(boxId);
     // preserve which boxes the user already checked across periodic refreshes
@@ -132,22 +136,10 @@
       .map(function (c) { return parseInt(c.value, 10); });
   }
 
-  function selectedInterfereDevs() {
-    // :checked:not(:disabled) -- a radio already running a job stays
-    // checked-and-disabled across refreshes (by design, see
-    // populateInterfereChecks), but plain :checked also matched it, so
-    // re-clicking Start resubmitted already-running radios and the 409
-    // response surfaced as a false "did not start" alarm for jobs that were
-    // actually fine (confirmed by code review).
-    return [...$("if_dev_checks").querySelectorAll("input[type=checkbox]:checked:not(:disabled)")]
-      .map(function (c) { return parseInt(c.value, 10); });
-  }
-
   async function loadCaps() {
     CAPS = await api("/api/caps");
     if (CAPS.error) { console.warn("caps error", CAPS.error); return; }
     if (CAPS.hardware && Array.isArray(CAPS.hardware.all_hci)) ALL_HCI = CAPS.hardware.all_hci;
-    fillSelect($("if_payload"), CAPS.interfere.payloads);
     const profSel = $("adv_profile");
     CAPS.adv.profiles.forEach(function (p) {
       const opt = el("option", null, p);
@@ -155,22 +147,6 @@
       profSel.appendChild(opt);
     });
   }
-
-  // ---------------------------------------------------------------- interfere mode -> arg field
-  const IF_ARG_LABELS = {
-    single: "Channel (0-39)", sweep: "Range a-b (e.g. 0-39)", hop: "Channel list (e.g. 0,12,24,39)",
-    wifi: "Wi-Fi channel (1-13)", band: "", "adv-flood": "",
-  };
-  const IF_ARG_DEFAULTS = { single: "19", sweep: "0-39", hop: "0,12,24,39", wifi: "6" };
-  $("if_mode").addEventListener("change", function () {
-    const m = $("if_mode").value;
-    const field = $("if_arg_field");
-    if (m === "band" || m === "adv-flood") { field.classList.add("hidden"); }
-    else {
-      field.classList.remove("hidden"); $("if_arg_label").textContent = IF_ARG_LABELS[m];
-      $("if_arg").value = IF_ARG_DEFAULTS[m];          // the previous mode's value (e.g. 19) is wrong for this one
-    }
-  });
 
   // ---------------------------------------------------------------- adv type -> peer field
   $("adv_type").addEventListener("change", function () {
@@ -182,34 +158,6 @@
   $("adv_type").dispatchEvent(new Event("change"));
 
   // ---------------------------------------------------------------- start/stop actions
-  $("if_start").addEventListener("click", async function () {
-    const devs = selectedInterfereDevs();
-    if (devs.length === 0) { alert("Select at least one radio (hci) to interfere on."); return; }
-    const mode = $("if_mode").value;
-    const params = {
-      mode: mode, arg: $("if_arg").value, bw: $("if_bw").value, len: $("if_len").value,
-      payload: $("if_payload").value, phy: $("if_phy").value, dwell: $("if_dwell").value,
-      power: $("if_power").value || null, duration: $("if_duration").value,
-      map: $("if_map").checked,
-    };
-    // Start one independent job per selected radio, all running the same
-    // plan concurrently (e.g. two radios jamming two different channels, or
-    // the same channel from two radios at once). Each POST creates its own
-    // job_id/process, so a failure starting one radio doesn't block the rest.
-    const results = await Promise.all(devs.map(function (dev) {
-      return post("/api/start", { tool: "interfere", dev: dev, params: params })
-        .then(function (r) { return { dev: dev, r: r }; })
-        .catch(function (e) { return { dev: dev, r: { ok: false, msg: e.message } }; });
-    }));
-    const failed = results.filter(function (x) { return !x.r.ok; });
-    if (failed.length) {
-      alert("Some radios did not start:\n" + failed.map(function (x) {
-        return devLabel(x.dev) + ": " + x.r.msg;
-      }).join("\n"));
-    }
-    refreshStatus();
-  });
-
   $("adv_start").addEventListener("click", async function () {
     const params = {
       type: $("adv_type").value, interval: $("adv_interval").value,
@@ -218,7 +166,7 @@
       duration: $("adv_duration").value, power: $("adv_power").value || null,
     };
     const devs = selectedRadios("adv_dev_checks");
-    if (devs.length === 0) { alert("Select at least one radio (hci) to advertise from."); return; }
+    if (devs.length === 0) { alert("Select at least one radio to advertise from."); return; }
     // One independent job per selected radio, all with the same settings. A failure on one radio does not stop the rest.
     const results = await Promise.all(devs.map(function (dev) {
       return post("/api/start", { tool: "adv", dev: dev, params: params })
@@ -232,7 +180,17 @@
     refreshStatus();
   });
 
+  // Drop the rows of one kind (BLE or Classic) so a new scan starts from an empty table.
+  function snDropKind(classic) {
+    snDevs.forEach(function (d, addr) { if ((d.addr_type === "classic") === classic) snDevs.delete(addr); });
+    snCleared.clear();
+    if (snSelected && !snDevs.has(snSelected)) snSelected = null;
+    if (!classic) snStats = {};
+    renderSniffTable();
+  }
+
   $("sn_start").addEventListener("click", async function () {
+    snDropKind(false);
     const params = {
       active: $("sn_active").checked, coded: $("sn_coded").checked, pcap: $("sn_pcap").checked,
       filter: $("sn_filter").value || null, duration: $("sn_duration").value,
@@ -251,13 +209,13 @@
   });
   $("refreshBtn").addEventListener("click", function () { refreshStatus(); loadCaps(); });
   $("helpBtn").addEventListener("click", function () {
-    alert("BluForge - BLE interference (DTM) and advertising across all BE200 "
-      + "Bluetooth controllers of this unit and, on a LANforge manager, of every clustered resource that runs BluForge (named like 1.2.hci0). "
+    alert("BluForge - BLE advertising and Bluetooth Classic testing across all BE200 "
+      + "Bluetooth controllers of this unit and, on a LANforge manager, of every clustered resource that runs BluForge (named like 1.2.bluphy1). "
       + "Start a job on an idle radio from the "
-      + "Interference/Advertise/Sniff tabs; the Radios tab shows what's running where. "
-      + "The Bluetooth Classic tab reserves one radio for BR/EDR work (pair, A2DP, AVRCP, HFP, and the A2DP Sink / AVDTP "
+      + "Bluetooth Interference and Bluetooth Scan tabs; the Radios tab shows what's running where. "
+      + "The Bluetooth Classic Profile Tests tab reserves one radio for BR/EDR work (pair, A2DP, AVRCP, HFP, and the A2DP Sink / AVDTP "
       + "conformance run) - it stays under BlueZ. "
-      + "The Interference tab can also stream a live A2DP link from a Classic radio as realistic Classic interference.");
+      + "The Bluetooth Interference tab streams live Classic traffic (A2DP, file transfer, video, HID) from a Classic radio and sends BLE advertisements from any idle radios.");
   });
 
   function stopJob(jobId) {
@@ -339,7 +297,7 @@
     const show = units.length > 1 || others.length > 0;
     wrap.style.display = show ? "" : "none";
     $("radiosCap").textContent = units.length > 1
-      ? "Bluetooth controllers of every unit in the cluster (named resource.hci)"
+      ? "Bluetooth controllers of every unit in the cluster (named resource.bluphyN)"
       : "Bluetooth controllers on this unit";
     if (!show) return;
     const tbody = document.querySelector("#unitsTable tbody");
@@ -372,12 +330,6 @@
   function render() {
     renderUnits();
     renderRadios();
-    renderKindTable("ifJobsTable", "interfere", [
-      { fn: function (j) { return j.id; } },
-      { fn: function (j) { return devLabel(j.dev); } },
-      { fn: function (j) { return j.args || ""; } },
-      { fn: fmtUptime, num: true },
-    ]);
     renderKindTable("advJobsTable", "adv", [
       { fn: function (j) { return j.id; } },
       { fn: function (j) { return devLabel(j.dev); } },
@@ -466,7 +418,7 @@
 
   // ---------------------------------------------------------------- console
   function consoleFor(kind) {
-    return kind === "interfere" ? $("if_console") : kind === "adv" ? $("adv_console") : kind === "sniff" ? $("sn_console") : null;
+    return kind === "adv" ? $("adv_console") : kind === "sniff" ? $("sn_console") : null;
   }
   // Every "line" SSE event carries the source job's dev/hci (server.py's
   // _reader publishes {job_id, dev, text} per line), but it was previously
@@ -521,7 +473,9 @@
     try {
       const r = await fetch("/api/sniff/devices");
       const j = await r.json();
-      (j.sniffs || []).forEach(function (sn) { snIngest(sn.devices, sn.stats, j.now); });
+      // Only a scan that is still running: the server also keeps the devices of the last finished scan, and those
+      // must not reappear on a page load or refresh as if they had just been heard.
+      (j.sniffs || []).forEach(function (sn) { if (sn.running) snIngest(sn.devices, sn.stats, j.now); });
     } catch (e) { /* the SSE stream will bring the next update */ }
     snLoadCaps();
   }
@@ -564,7 +518,7 @@
     if (!tbody) return;
     tbody.textContent = "";
     if (!snCaps.length) {
-      const tr = el("tr"); const td = el("td", null, "No captures yet - tick \"record packet capture\" and start a survey.");
+      const tr = el("tr"); const td = el("td", null, "No captures yet - tick \"record packet capture\" and start a BLE scan.");
       td.colSpan = 5; tr.appendChild(td); tbody.appendChild(tr);
       return;
     }
@@ -586,7 +540,7 @@
     const dev = parseInt($("sn_dev").value, 10);
     // the list is newest first: prefer the selected radio, otherwise the newest capture of any radio
     const c = snCaps.find(function (x) { return x.hci === dev; }) || snCaps[0];
-    if (!c) { alert("There is no packet capture yet. Tick \"record packet capture\", start a survey, then download."); return; }
+    if (!c) { alert("There is no packet capture yet. Tick \"record packet capture\", start a BLE scan, then download."); return; }
     snGetCapture(c.file);
   });
 
@@ -638,7 +592,8 @@
 
   function renderSniffTable() {
     const tbody = document.querySelector("#sniffTable tbody");
-    const list = Array.from(snDevs.values()).filter(snVisible).sort(SN_SORTS[$("sn_sort").value] || SN_SORTS.rssi);
+    const list = Array.from(snDevs.values()).filter(function (d) { return d.addr_type !== "classic" && snVisible(d); })
+      .sort(SN_SORTS[$("sn_sort").value] || SN_SORTS.rssi);
     const keep = new Set();
     let prevNode = null;
     list.forEach(function (d) {
@@ -675,18 +630,62 @@
     });
     snFillRadios();         // the radio pickers must be filled even before any device is selected
     const st = snStats || {};
-    $("sn_stats").textContent = list.length + " shown / " + snDevs.size + " devices" +
+    const nBle = Array.from(snDevs.values()).filter(function (d) { return d.addr_type !== "classic"; }).length;
+    $("sn_stats").textContent = list.length + " shown / " + nBle + " BLE devices" +
       (st.rate != null ? ", " + st.rate + " pkt/s" : "") +
       (st.pcap_packets != null ? ", capture " + st.pcap_packets + " packets / " + snBytes(st.pcap_bytes) + (st.pcap_full ? " (FULL, recording stopped)" : "") : "") +
       (st.idle_s != null && st.idle_s > 5 ? ", no packets for " + Math.round(st.idle_s) + "s" : "") +
       (st.evicted ? ", " + st.evicted + " evicted" : "");
+    renderClassicScanTable();
     renderSniffDetail();
+  }
+
+  // Bluetooth Classic scan results: their own table, below the BLE scan. Same device store (snDevs), so the detail and
+  // interrogate panel works for both; the panel moves under the table of the device that was clicked.
+  const clRows = new Map();
+  function renderClassicScanTable() {
+    const tbody = document.querySelector("#classicScanTable tbody");
+    const list = Array.from(snDevs.values()).filter(function (d) { return d.addr_type === "classic"; })
+      .sort(SN_SORTS.rssi);
+    const keep = new Set();
+    let prevNode = null;
+    list.forEach(function (d) {
+      keep.add(d.addr);
+      let row = clRows.get(d.addr);
+      if (!row) {
+        const tr = el("tr");
+        tr.style.cursor = "pointer";
+        tr.addEventListener("click", function () { snSelected = d.addr; renderSniffTable(); });
+        const cells = [];
+        for (let i = 0; i < 7; i++) { const td = el("td", i === 3 ? "num" : null); tr.appendChild(td); cells.push(td); }
+        row = { tr: tr, cells: cells };
+        clRows.set(d.addr, row);
+      }
+      const c = d.classic || {};
+      const status = [c.heard ? "heard" : "known, not heard"].concat(c.paired ? ["paired"] : [], c.connected ? ["connected"] : []);
+      snSetCell(row, 0, d.addr);
+      snSetCell(row, 1, d.name || "");
+      snSetCell(row, 2, d.kind || "");
+      snSetCell(row, 3, d.rssi == null ? "" : String(d.rssi));
+      snSetCell(row, 4, status.join(", "));
+      snSetCell(row, 5, (d.services || []).map(function (x) { return x.name || x.uuid; }).join(", "));
+      snSetCell(row, 6, snAgoText(d));
+      row.tr.style.background = snSelected === d.addr ? "var(--lf-select-bg)" : "";
+      const want = prevNode ? prevNode.nextSibling : tbody.firstChild;
+      if (want !== row.tr) tbody.insertBefore(row.tr, want);
+      prevNode = row.tr;
+    });
+    clRows.forEach(function (row, addr) {
+      if (!keep.has(addr)) { row.tr.remove(); clRows.delete(addr); }
+    });
   }
 
   function renderSniffDetail() {
     const box = $("sn_detail");
     const d = snSelected && snDevs.get(snSelected);
     if (!d) { box.style.display = "none"; return; }
+    const under = d.addr_type === "classic" ? $("sn_cl_wrap") : $("sniffTable").closest(".lf-tablewrap");
+    if (box.previousElementSibling !== under) under.after(box);
     box.style.display = "";
     snFillRadios();
     snRenderInterro();
@@ -775,7 +774,7 @@
   async function snClassicScan() {
     const hci = parseInt($("sn_cl_dev").value, 10);
     const st = $("sn_cl_status");
-    if (isNaN(hci)) { st.textContent = "no radio available (stop the survey on one radio, or release one)"; return; }
+    if (isNaN(hci)) { st.textContent = "no radio available (stop the BLE scan on one radio, or release one)"; return; }
     $("sn_cl_btn").disabled = true;
     try {
       if ((STATE.classic_reserved || []).indexOf(hci) === -1) {
@@ -784,6 +783,7 @@
         await refreshStatus();
       }
       const secs = Math.max(3, Math.min(60, parseInt($("sn_cl_secs").value, 10) || 12));
+      snDropKind(true);
       st.textContent = "inquiry running (" + secs + " s)...";
       const res = await post("/api/classic/action", { dev: hci, action: "scan", params: { duration: secs, transport: "auto" } });
       const nowS = Date.now() / 1000;
@@ -933,7 +933,7 @@
                last_seen: "server clock, epoch seconds (browser clock for Classic rows)" },
       device_count: snDevs.size, devices: snExportRecords(),
     };
-    snDownload("ble-survey-" + SN_STAMP() + ".json", "application/json", JSON.stringify(doc, null, 1));
+    snDownload("ble-scan-" + SN_STAMP() + ".json", "application/json", JSON.stringify(doc, null, 1));
   });
   $("sn_exp_csv").addEventListener("click", function () {
     const cols = ["addr", "addr_kind", "name", "company", "kind", "rssi", "rssi_avg", "rssi_min", "rssi_max",
@@ -947,7 +947,7 @@
       });
       lines.push(cols.map(function (c) { return snCsvCell(row[c]); }).join(","));
     });
-    snDownload("ble-survey-" + SN_STAMP() + ".csv", "text/csv", lines.join("\n") + "\n");
+    snDownload("ble-scan-" + SN_STAMP() + ".csv", "text/csv", lines.join("\n") + "\n");
   });
   $("sn_clear").addEventListener("click", function () {
     snDevs.forEach(function (d) { snCleared.set(d.addr, d.last_seen); });   // a device reappears when heard again
@@ -1007,22 +1007,11 @@
 
 
   // ---------------------------------------------------------------- (i) help tips
-  // Plain-language help beside each control on the Interference and Advertise tabs. The icon is added next to
+  // Plain-language help beside each control on the Bluetooth Interference tab. The icon is added next to
   // the label (never inside it: the channel label's text is rewritten per mode), shows on hover or keyboard focus.
   const TIPS = {
-    if_dev_checks: "Which Bluetooth radios transmit. Each ticked radio runs its own job with the settings below. A radio already running a job is busy and cannot be selected.",
-    if_mode: "What to transmit and where. Single: one fixed channel. Sweep: step through a channel range. Hop: step through a list you type. Wi-Fi: cover the BLE channels that sit under a Wi-Fi channel. Band: step through all 40 channels. Adv-flood: instead of test packets, send real advertising beacons very quickly.",
-    if_arg: "",
-    if_payload: "The bit pattern inside each test packet. PRBS9 looks like random data (closest to real traffic). The all-ones, all-zeros and alternating patterns give a steadier, more regular signal.",
-    if_phy: "Radio speed of the test packets. 1M = 1 Mbit/s (the standard BLE speed, about 1 MHz wide). 2M = 2 Mbit/s (faster, about 2 MHz wide).",
-    if_len: "Bytes of data in each test packet, 0-255. Longer packets keep the channel busy for more of the time.",
-    if_dwell: "How long to stay on each channel before moving to the next, in milliseconds. Only matters when more than one channel is selected.",
-    if_power: "How strong the transmission is. Default = the controller's own level. On the BE200 the setting is followed up to about +5 dBm and capped at about +8 dBm, so higher gives the same result. Below about -20 dBm packets start to be lost at close range, and there is a floor near -40 dBm. DTM cannot report the power it applied; adv-flood does (see the console).",
-    if_bw: "Width of the Wi-Fi channel being covered, 20 or 40 MHz. Only used in wifi mode.",
-    if_duration: "How long to run, in seconds. 0 = keep going until you press Stop.",
-    if_map: "Show the plan (channels and their frequencies) in the console without transmitting anything.",
     cl_dev: "The Bluetooth radio that will stream. It is handed to BlueZ (Classic) while it is reserved, so it cannot run BLE jobs. Each Classic radio carries one stream.",
-    cl_addr: "What receives the traffic. Audio: a paired speaker, earbuds or headset (pair it on the Bluetooth Classic tab; powered on and in range). Data types: another radio of this unit, which runs the receiving end. File transfer can also go to a paired device that offers OBEX Object Push. Everything it receives is real Classic traffic on the air.",
+    cl_addr: "What receives the traffic. Audio: a paired speaker, earbuds or headset (pair it on the Bluetooth Classic Profile Tests tab; powered on and in range). Data types: another radio of this unit, which runs the receiving end. File transfer can also go to a paired device that offers OBEX Object Push. Everything it receives is real Classic traffic on the air.",
     cl_kind: "What kind of Classic traffic to generate. Audio streams A2DP. File transfer, video and HID are real data links shaped like those applications. The data types need the internal receiver (another radio of this unit); a real device can only take file transfer.",
     cl_fmb: "Size of each file sent. Files go back to back with a short pause between them; the result reports the speed of every completed file.",
     cl_vbr: "Bitrate of the video being downloaded. The player buffers three segments up front, then fetches one segment every four seconds; segments that take longer than that to arrive are counted as late.",
@@ -1038,12 +1027,6 @@
     adv_name: "The device name shown in scanners. Used when no beacon profile is chosen. At most 29 bytes.",
     adv_power: "How strong the advertisement is sent. Default = the controller's own level (about +2 dBm). A chosen value is sent to the controller and the console shows the power it actually applied. The BE200 caps at about +8 dBm.",
     adv_duration: "How long to advertise, in seconds. 0 = keep going until you press Stop.",
-  };
-  const IF_ARG_TIPS = {
-    single: "The BLE channel to transmit on, 0-39. Channel N is at 2402 + 2 x N MHz, so 19 is 2440 MHz.",
-    sweep: "First and last BLE channel to step through, e.g. 0-39. Channel N is at 2402 + 2 x N MHz.",
-    hop: "BLE channels to step through, separated by commas, e.g. 0,12,24,39. Channel N is at 2402 + 2 x N MHz.",
-    wifi: "The 2.4 GHz Wi-Fi channel (1-13) to interfere with. The BLE channels underneath it are picked for you.",
   };
   const tipIcons = {};
   function makeIcon(text) {
@@ -1084,11 +1067,7 @@
       ctl.closest("label").appendChild(icon);                // checkbox: icon follows its caption
     }
   }
-  Object.keys(TIPS).forEach(function (id) { if (id !== "if_arg") addTip(id, TIPS[id]); });
-  addTip("if_arg", IF_ARG_TIPS.single);
-  $("if_mode").addEventListener("change", function () {
-    if (tipIcons.if_arg && IF_ARG_TIPS[$("if_mode").value]) tipIcons.if_arg(IF_ARG_TIPS[$("if_mode").value]);
-  });
+  Object.keys(TIPS).forEach(function (id) { addTip(id, TIPS[id]); });
 
 
   // ---------------------------------------------------------------- init

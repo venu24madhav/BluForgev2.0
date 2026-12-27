@@ -40,6 +40,7 @@ MON_EVENT_PKT, MON_ACL_TX, MON_ACL_RX, MON_SCO_TX, MON_SCO_RX = 3, 4, 5, 6, 7
 EVT_DISCONN_COMPLETE, EVT_CONN_COMPLETE, EVT_NUM_COMPLETED, EVT_LE_META = 0x05, 0x03, 0x13, 0x3E
 EVT_FLUSH_OCCURRED = 0x11
 EVT_ENCRYPT_CHANGE = 0x08
+OP_READ_KEY_SIZE = 0x1408            # HCI Read Encryption Key Size
 OP_CREATE_CONN = 0x0405              # HCI Create Connection (BR/EDR page)
 PB_START_NOFLUSH, PB_CONT, PB_START_FLUSH, PB_COMPLETE = 0, 1, 2, 3
 MON_COMMAND_PKT = 2
@@ -156,6 +157,8 @@ class AclMeter(threading.Thread):
         self.starts = []
         # Connection set-up, phase by phase (see connect_phases()): one dict per Create Connection the host sent
         self.pages = []
+        self.sizes = {}             # handle -> [smallest, largest] ACL data length sent since start_sizes()
+        self.capture = None         # pcap_writer.RunCapture: every frame of this radio is also saved there
 
     # ------------------------------------------------------------- lifecycle
     def open(self):
@@ -183,6 +186,8 @@ class AclMeter(threading.Thread):
         self.stop_ev.set()
         if self.is_alive():
             self.join(2)
+        if self.capture is not None:
+            self.capture.close()
         if self.sock:
             try:
                 self.sock.close()
@@ -317,6 +322,11 @@ class AclMeter(threading.Thread):
                 if is_tx:
                     c["tx_b"] += dlen
                     c["tx_p"] += 1
+                    z = self.sizes.setdefault(h, [dlen, dlen])
+                    if dlen < z[0]:
+                        z[0] = dlen
+                    if dlen > z[1]:
+                        z[1] = dlen
                     q = self.fifo.setdefault(h, deque(maxlen=FIFO_MAX))
                     q.append((dlen, fr, last))
                 else:
@@ -355,6 +365,12 @@ class AclMeter(threading.Thread):
                     # Command Complete: ncmd, opcode(2), status...   Command Status: status, ncmd, opcode(2)
                     opc = struct.unpack_from("<H", body, 1 if evt == EVT_CMD_COMPLETE else 2)[0]
                     status = body[3] if evt == EVT_CMD_COMPLETE else body[0]
+                    if evt == EVT_CMD_COMPLETE and opc == OP_READ_KEY_SIZE and status == 0 and len(body) >= 7:
+                        h = struct.unpack_from("<H", body, 4)[0] & 0x0FFF
+                        for p in reversed(self.pages):
+                            if p.get("handle") == h and p.get("status") == 0:
+                                p["key_bits"] = body[6] * 8
+                                break
                     cmd = self.pend.pop(opc, None)
                     if cmd is not None and status == 0:
                         self.act[cmd[0]].set(cmd[1], cmd[2], self.first_ts)
@@ -374,7 +390,7 @@ class AclMeter(threading.Thread):
                     a = ":".join("%02X" % b for b in reversed(body[3:9]))
                     for p in reversed(self.pages):                   # the page this completes (successfully or not)
                         if p["addr"] == a and "link" not in p:
-                            p.update(link=ts, status=body[0], handle=h)
+                            p.update(link=ts, status=body[0], handle=h, link_type=body[9] if len(body) > 9 else None)
                             break
                     if body[0] == 0:
                         self.addr_of[h] = a
@@ -382,7 +398,7 @@ class AclMeter(threading.Thread):
                     h = struct.unpack_from("<H", body, 1)[0] & 0x0FFF
                     for p in reversed(self.pages):
                         if p.get("handle") == h and p.get("status") == 0 and "secure" not in p:
-                            p["secure"] = ts
+                            p["secure"], p["cipher"] = ts, body[3]
                             break
                 elif evt == EVT_LE_META and body:
                     if body[0] in LE_ADV_REPORTS:
@@ -420,9 +436,30 @@ class AclMeter(threading.Thread):
                 self.ts_user += 1
             else:
                 self.ts_kernel += 1
+            if self.capture is not None:
+                self.capture.frame(opcode, data[6:6 + ln], ts)
             self.feed(opcode, data[6:6 + ln], ts)
 
     # ------------------------------------------------------------- integrity
+    def start_sizes(self):
+        """Packet sizes are counted from now on (the start of the measured stream)."""
+        with self.lock:
+            self.sizes = {}
+
+    def size_range(self, handles=None):
+        """(smallest, largest) ACL data length sent on `handles` (None = all) since start_sizes(), or None."""
+        with self.lock:
+            z = [v for h, v in self.sizes.items() if handles is None or h in handles]
+        return (min(v[0] for v in z), max(v[1] for v in z)) if z else None
+
+    def link_report(self, addr):
+        """Handle, link type, cipher and key size of BluForge's own connection to `addr`, from the controller's events; None when
+        that connection was not seen."""
+        addr = addr.upper()
+        with self.lock:
+            p = next((p for p in self.pages if p["addr"] == addr and "link" in p and p.get("status") == 0), None)
+            return {k: p.get(k) for k in ("handle", "link_type", "cipher", "key_bits")} if p else None
+
     def connect_phases(self, addr):
         """How BluForge's own connection to `addr` was spent, from the controller's events (kernel clock):
         answer_ms = paging, from Create Connection until the link is up (how long the DUT took to answer the call: mostly its
@@ -815,7 +852,8 @@ def rates_for(prev, cur, handles=None):
     return {"dt": round(dt, 3), "tx_kbps": round(d["tx_b"] * 8.0 / dt / 1000.0, 2),
             "done_kbps": round(d["done_b"] * 8.0 / dt / 1000.0, 2),
             "rx_kbps": round(d["rx_b"] * 8.0 / dt / 1000.0, 2), "tx_pps": round(d["tx_p"] / dt, 1),
-            "tx_bytes": d["tx_b"], "done_bytes": d["done_b"], "rx_bytes": d["rx_b"]}
+            "tx_bytes": d["tx_b"], "done_bytes": d["done_b"], "rx_bytes": d["rx_b"],
+            "tx_packets": d["tx_p"], "rx_packets": d["rx_p"]}
 
 
 def rates(prev, cur):

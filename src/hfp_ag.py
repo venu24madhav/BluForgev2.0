@@ -50,6 +50,10 @@ class HfpError(Exception):
     pass
 
 
+class HfpLinkLost(HfpError, OSError):
+    """Sending failed because the HF had closed the channel."""
+
+
 HF_INDICATORS = (1, 2)                  # HF indicators the AG supports (Assigned Numbers): 1 enhanced safety, 2 battery level
 CHLD_VALUES = "(0,1,1x,2,2x,3,4)"
 # AG features of the profile validation: everything BluForge can drive from the AG side, so the HF sends every
@@ -101,7 +105,10 @@ class AudioGateway:
     def send(self, line):
         self.log("AG> " + line)
         self.tx.append((self.clock(), line))
-        self.link.send(("\r\n%s\r\n" % line).encode())
+        try:
+            self.link.send(("\r\n%s\r\n" % line).encode())
+        except OSError as e:
+            raise HfpLinkLost("RFCOMM link closed by the DUT (%s)" % e)
 
     def ok(self):
         self.send("OK")
@@ -151,6 +158,9 @@ class AudioGateway:
             codecs = [int(x) for x in u.split("=")[1].split(",") if x.strip().isdigit()]
             if not codecs:
                 raise ValueError("empty AT+BAC")
+            if not self.features & AG_CODEC_NEG:        # HFP.TS HFP/HF/SLC/BV-08-C: an AG without codec negotiation
+                self._mark("bac_refused")
+                return self.err()
             self.hf_codecs = codecs
             self.bac_received = True
             self.ok()

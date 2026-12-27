@@ -154,6 +154,38 @@ def wrap_text(s, width, size=10.0, bold=False, mono=False, face=None):
     return lines or [""]
 
 
+def read_png(data):
+    """(width, height, rgb bytes, alpha bytes) of an 8-bit RGB or RGBA PNG without interlace."""
+    o, idat, w, h, c = 8, b"", 0, 0, 0
+    while o < len(data):
+        n, kind = int.from_bytes(data[o:o + 4], "big"), data[o + 4:o + 8]
+        body = data[o + 8:o + 8 + n]
+        o += 12 + n
+        if kind == b"IHDR":
+            w, h, c = int.from_bytes(body[:4], "big"), int.from_bytes(body[4:8], "big"), {2: 3, 6: 4}.get(body[9], 0)
+            if not c or body[8] != 8 or body[12]:
+                raise ValueError("only 8-bit RGB or RGBA PNG pictures without interlace are supported")
+        elif kind == b"IDAT":
+            idat += body
+    raw, step, prev, px = zlib.decompress(idat), w * c, bytearray(w * c), bytearray()
+    for y in range(h):
+        f, ln = raw[y * (step + 1)], bytearray(raw[y * (step + 1) + 1:(y + 1) * (step + 1)])
+        if f:
+            for i in range(step):
+                a, u, q = (ln[i - c] if i >= c else 0), prev[i], (prev[i - c] if i >= c else 0)
+                e = a + u - q
+                paeth = a if abs(e - a) <= abs(e - u) and abs(e - a) <= abs(e - q) else u if abs(e - u) <= abs(e - q) else q
+                ln[i] = (ln[i] + (0, a, u, (a + u) // 2, paeth)[f]) & 255
+        px += ln
+        prev = ln
+    if c == 3:
+        return w, h, bytes(px), b"\xff" * (w * h)
+    col = bytearray(w * h * 3)
+    for k in range(3):
+        col[k::3] = px[k::4]
+    return w, h, bytes(col), bytes(px[3::4])
+
+
 def _pdf_string(b):
     out = ["("]
     for c in b:
@@ -219,6 +251,7 @@ class Pdf:
         self.title, self.subject, self.footer_text = title, subject, footer
         self.face = face if FACES.get(face) else None
         self.pages = []
+        self.pictures = []                                     # (width, height, rgb, alpha) of each placed PNG
         self.y = self.TOP
         self.add_page()
 
@@ -257,6 +290,15 @@ class Pdf:
         r, g, b = rgb(color)
         d = "[%s] 0 d " % " ".join("%g" % v for v in dash) if dash else "[] 0 d "
         self._op("q %s%.3f %.3f %.3f RG %.2f w %.2f %.2f m %.2f %.2f l S Q" % (d, r, g, b, width, x1, PAGE_H - y1, x2, PAGE_H - y2))
+
+    def image(self, x, y, w, png):
+        """A PNG picture (bytes), `w` points wide with its own proportions; `y` is the top edge. Returns its height in points."""
+        pic = read_png(png)
+        if pic not in self.pictures:
+            self.pictures.append(pic)
+        h = w * pic[1] / pic[0]
+        self._op("q %.2f 0 0 %.2f %.2f %.2f cm /Im%d Do Q" % (w, h, x, PAGE_H - y - h, self.pictures.index(pic)))
+        return h
 
     def rect(self, x, y, w, h, fill=None, stroke=None, width=0.5):
         """`y` is the top edge."""
@@ -540,12 +582,17 @@ class Pdf:
         info = "<< /Title %s /Subject %s /Author (BluForge) /Producer (BluForge pdf_writer) /Creator (BluForge) /CreationDate (%s) >>" % (
             _utf16_hex(self.title), _utf16_hex(self.subject), stamp)
         objs[6] = info.encode()
-        objs[7] = b"<< >>"                                     # spare: keeps the page objects at a fixed offset
+        for i, (w, h, col, alpha) in enumerate(self.pictures):
+            for num, kind, data, more in ((2000 + 2 * i, "RGB", col, " /SMask %d 0 R" % (2001 + 2 * i)), (2001 + 2 * i, "Gray", alpha, "")):
+                z = zlib.compress(data, 9)
+                objs[num] = ("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /Device%s /BitsPerComponent 8%s /Filter /FlateDecode "
+                             "/Length %d >>\nstream\n" % (w, h, kind, more, len(z))).encode() + z + b"\nendstream"
+        objs[7] = ("<< %s >>" % " ".join("/Im%d %d 0 R" % (i, 2000 + 2 * i) for i in range(len(self.pictures)))).encode()   # the pictures of all pages
         for i, ops in enumerate(self.pages):
             content = zlib.compress("\n".join(ops).encode("latin-1"), 6)
             pn, cn = first_page + 2 * i, first_page + 2 * i + 1
             objs[pn] = ("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] /Resources << /Font << /F1 3 0 R /F2 4 0 R "
-                        "/F3 5 0 R >> >> /Contents %d 0 R >>" % (PAGE_W, PAGE_H, cn)).encode()
+                        "/F3 5 0 R >> /XObject 7 0 R >> /Contents %d 0 R >>" % (PAGE_W, PAGE_H, cn)).encode()
             objs[cn] = b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(content) + content + b"\nendstream"
         out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
         offsets = {}

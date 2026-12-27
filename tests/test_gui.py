@@ -50,10 +50,10 @@ class Page(unittest.TestCase):
         self.assertEqual({i: len(v) for i, v in self.tree.found.items() if len(v) > 1}, {})
 
     def test_every_id_the_scripts_ask_for_exists(self):
-        for js in ("app.js", "classic.js"):
+        for js in ("app.js", "classic.js", "quick.js"):
             src = read(js)
             used = set(re.findall(r'\$\("([A-Za-z0-9_:-]+)"\)', src)) | set(re.findall(r'getElementById\("([A-Za-z0-9_:-]+)"\)', src))
-            self.assertGreater(len(used), 20, js)
+            self.assertGreater(len(used), 20 if js != "quick.js" else 15, js)
             self.assertEqual(sorted(u for u in used if u not in self.tree.found), [], js)
 
     def test_the_headline_tiles_have_their_value_elements(self):
@@ -73,6 +73,13 @@ class Page(unittest.TestCase):
             self.assertIn("c_more", f[folded][0]["inside_ids"], folded)
         order = [self.html.index('id="%s"' % i) for i in ("c_headline", "c_ch_dly", "c_more")]
         self.assertEqual(order, sorted(order))
+
+    def test_the_device_is_found_and_connected_before_its_type_and_the_test(self):
+        at = [self.html.index(x) for x in ("Classic radio (BR/EDR)</legend>", "<legend>Devices</legend>", "<legend>Device under test</legend>",
+                                           "Type of device</legend>", "</span> Test</legend>", 'id="c_advanced"')]
+        self.assertEqual(at, sorted(at))
+        for i in ("c_dev", "c_reserve", "c_scan", "c_devTable", "c_addr", "c_pair", "c_connect", "c_dut", "c_step_state"):
+            self.assertNotIn("details", self.tree.found[i][0]["inside_tags"], i)
 
     def test_the_script_redraws_the_charts_when_the_fold_opens(self):
         self.assertRegex(read("classic.js"), r'\$\("c_more"\)\.addEventListener\("toggle", drawAll\)')

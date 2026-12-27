@@ -93,6 +93,7 @@
   // ---------------------------------------------------------------- enablement
   function applyEnablement() {
     const h = dev();
+    $("c_live_clear").classList.toggle("hidden", (state().running || []).some(function (j) { return j.kind.indexOf("c_") === 0; }));   // not during a run
     setFileLabel("c_a2_file_f", h);
     const reserved = h !== null && isReserved(h);
     const job = h !== null ? jobOn(h) : null;
@@ -150,22 +151,48 @@
     }
   }
 
+  // ---------------------------------------------------------------- step 1: one line that says what to do next
+  const DOING = { scan: "Searching for devices...", pair: "Pairing...", connect: "Connecting...", disconnect: "Disconnecting...", remove: "Forgetting the device..." };
+  const changed = [];                                    // quick.js: called whenever the radio, the device or its state changes
+  let doing = "", failed = "", listKey = "";
+  function selected() { return lastDevices.find(function (d) { return d.addr === addr(); }) || null; }
+  function stepState() {
+    const h = dev(), d = selected(), name = d ? d.name || d.addr : "";
+    let t, cls = "";
+    if (h === null) t = "No Bluetooth radio found.";
+    else if (doing) t = doing;
+    else if (jobOn(h)) t = "A test is running on this radio.";
+    else if (bleJobOn(h)) t = "A Bluetooth LE job is running on this radio. Choose another radio or wait until it ends.";
+    else if (failed) { t = failed; cls = "bad"; }
+    else if (!isReserved(h)) t = "Choose a radio and press Reserve for Classic.";
+    else if (!lastDevices.length) t = "Put your device in pairing mode and press Scan.";
+    else if (!d) t = "Press Select next to your device in the list. Not listed? Put it in pairing mode and press Scan.";
+    else if (!d.paired) t = name + " is selected. Press Pair.";
+    else if (!d.connected) t = name + " is paired. Press Connect.";
+    else { t = "\u2714 " + name + " is connected. Continue with step 2."; cls = "ok"; }
+    const n = $("c_step_state");
+    if (n.textContent !== t) n.textContent = t;
+    n.className = "q-next" + (cls ? " " + cls : "");
+    changed.forEach(function (fn) { fn(); });
+  }
+  window.BFClassic = { dev: dev, selected: selected, changed: changed };
+
   // ---------------------------------------------------------------- one-shot actions
   async function act(action, params, quiet) {
     const h = dev();
     if (h === null) throw new Error("no radio selected");
     // Background polls (quiet) must not lock the page: locking on every 5 s
     // auto-refresh made every button grey out and flash back.
-    if (!quiet) { pending++; applyEnablement(); }
+    if (!quiet) { pending++; failed = ""; doing = DOING[action] || ""; applyEnablement(); stepState(); }
     try {
       const r = await post("/api/classic/action", { dev: h, action: action, params: params || {} });
       if (!quiet) banner(null);
       return r;
     } catch (e) {
-      if (!quiet) { consoleLine("[x] " + action + ": " + e.message, h); banner(action + " failed: " + e.message, true); }
+      if (!quiet) { consoleLine("[x] " + action + ": " + e.message, h); banner(action + " failed: " + e.message, true); failed = action.charAt(0).toUpperCase() + action.slice(1) + " failed: " + e.message; }
       throw e;
     } finally {
-      if (!quiet) { pending--; applyEnablement(); }
+      if (!quiet) { pending--; doing = ""; applyEnablement(); stepState(); }
     }
   }
   function needAddr() {
@@ -192,6 +219,7 @@
   let devSig = "";
   function renderDevices(list) {
     lastDevices = list || [];
+    stepState();
     const sig = JSON.stringify(lastDevices) + "|" + addr();
     if (sig === devSig) return;
     devSig = sig;
@@ -217,7 +245,7 @@
         b.addEventListener("click", fn);
         td.appendChild(b); td.appendChild(document.createTextNode(" "));
       }
-      btn("Select", function () { $("c_addr").value = d.addr; renderDevices(lastDevices); refreshInfo(true); });
+      btn(d.addr === addr() ? "Selected" : "Select", function () { failed = ""; $("c_addr").value = d.addr; renderDevices(lastDevices); refreshInfo(true); });
       tr.appendChild(td);
       tb.appendChild(tr);
     });
@@ -236,7 +264,11 @@
         r = await act("devices", {}, true);
       }
       renderAdapter(r.adapter);
+      const on = r.devices.filter(function (d) { return d.connected; });
+      const pick = !addr() && on.length === 1;           // page reopened with the device still connected
+      if (pick) $("c_addr").value = on[0].addr;
       renderDevices(r.devices);
+      if (pick) refreshInfo(true);
       if (scan) consoleLine("[+] scan finished: " + r.devices.length + " device(s)", null);
     } catch (e) { /* already reported by act() for scans; silent for passive list */ }
   }
@@ -267,6 +299,10 @@
     try {
       const r = await act("info", { addr: a }, true);
       renderInfo(r.device);
+      const d = lastDevices.find(function (x) { return x.addr === a; });      // the device may drop or come back by itself
+      if (d && h === dev() && (!!d.connected !== !!r.device.connected || !!d.paired !== !!r.device.paired)) {
+        renderDevices(lastDevices.map(function (x) { return x === d ? Object.assign({}, d, { connected: r.device.connected, paired: r.device.paired }) : x; }));
+      }
     } catch (e) {
       ["c_d_conn", "c_d_state", "c_d_codec", "c_d_rssi", "c_d_lq", "c_d_txp", "c_d_vol", "c_d_bat", "c_d_prof", "c_d_uuids"]
         .forEach(function (id) { setText(id, "-"); });
@@ -351,12 +387,12 @@
   }
   // The six A2DP KPIs of a test series, as the median of the runs and the range (a2dp_kpis.py has the definitions).
   const SERIES_LINES = [
-    ["Connection time", "connect_ms", " ms"], ["Stream start: device answers", "start_answer_ms", " ms"],
-    ["Stream start: first audio accepted", "first_audio_ms", " ms"], ["Audio delivered vs codec rate", "delivered_pct", " %"], ["Audio data delivered (raw)", "delivered_kbps", " kbit/s"],
-    ["Weakest interval", "worst_interval_pct", " % of normal"], ["Packet delivery time, median", "delivery_p50_ms", " ms"],
+    ["Connection time", "connect_ms", " ms"], ["Stream start: DUT response to START", "start_answer_ms", " ms"],
+    ["Stream start: first audio acknowledged", "first_audio_ms", " ms"], ["Sustained rate vs codec rate", "delivered_pct", " %"], ["Average audio data rate", "delivered_kbps", " kbit/s"],
+    ["Minimum one-second throughput", "worst_interval_pct", " % of typical"], ["Packet delivery time, median", "delivery_p50_ms", " ms"],
     ["Packet delivery time, 99th percentile", "delivery_p99_ms", " ms"], ["Jitter", "jitter_ms", " ms"],
-    ["Disconnects", "disconnects", ""], ["Pauses asked for by the device", "device_suspends", ""],
-    ["Audio dropped by the radio", "radio_drops", ""], ["Stream active", "active_pct", " %"]];
+    ["Disconnects", "disconnects", ""], ["Suspensions requested by the DUT", "device_suspends", ""],
+    ["Flushed audio packets", "radio_drops", ""], ["Stream active", "active_pct", " %"]];
   function seriesLines(sm, li) {
     const k = sm.kpis || {};
     li(sm.runs_done + " of " + sm.runs_requested + " runs completed, " + sm.run_duration_s + " s each, codec " + ((sm.codecs || []).join(", ") || "?") +
@@ -380,6 +416,11 @@
     const links = [["View (HTML)", "/api/classic/report/" + name + ".html", true], ["Download HTML", "/api/classic/report/" + name + ".html?download=1", false],
      ["Download PDF", "/api/classic/report/" + name + ".pdf", false], ["Result (JSON)", "/api/classic/result/" + name + ".json", false]];
     if (sm.test === "a2dp" || sm.test === "load" || sm.test === "hfp") links.push(["Samples (CSV)", "/api/classic/result/" + name + ".csv", false]);
+    const unit = (/^\d+__/.exec(name) || [""])[0];               // the packet captures lie next to the result, on the same unit
+    (sm.test === "a2dp_series" ? sm.runs || [] : [sm]).forEach(function (r) {
+      if (r.pcap && r.pcap.file) links.push([(sm.test === "a2dp_series" ? "Test " + r.index + " packets" : "Packets") + " (PCAP)" + (r.pcap.complete ? "" : " - incomplete"),
+        "/api/classic/result/" + unit + r.pcap.file, false]);
+    });
     links.forEach(function (l) {
       const a = el("a", "c-report-link", l[0]);
       a.href = l[1];
@@ -395,7 +436,7 @@
     box.className = "c-result " + (sm.pass ? "pass" : "fail");
     box.innerHTML = "";
     const isLoad = sm.test === "load" || sm.test === "traffic";
-    const where = typeof gdev === "number" ? BF.label(gdev) : (typeof sm.hci === "number" ? BF.label(sm.hci) : "hci" + sm.hci);
+    const where = typeof gdev === "number" ? BF.label(gdev) : (typeof sm.hci === "number" ? BF.label(sm.hci) : "bluphy" + (sm.hci + 1));
     const notMeasured = (sm.not_measured || []).map(function (n) { return n === "xruns" ? "underruns" : n; });
     box.appendChild(el("h4", null, (sm.pass ? (isLoad ? "OK" : "PASS") : (isLoad ? "FLAGGED" : "FAIL")) + (sm.pass && notMeasured.length ? " (" + notMeasured.join(", ") + " not measured)" : "") +
       " - " + (JOB_LABEL["c_" + String(sm.test).replace("-", "_")] || sm.test) + " on " + sm.addr + " (" + where + ")"));
@@ -460,7 +501,7 @@
       a.href = window.BFConformance.reportUrl(sm.report);
       a.target = "_blank"; a.rel = "noopener";
       wrap.appendChild(a);
-      if (window.BFConformance.hasPdf && window.BFConformance.hasPdf(sm.report)) {
+      if (window.BFConformance.hasPdf && window.BFConformance.hasPdf(sm.report, sm)) {
         const pa = el("a", "c-report-link", "Download (PDF)");
         pa.href = window.BFConformance.reportUrl(sm.report, "report.pdf");
         pa.target = "_blank"; pa.rel = "noopener";
@@ -775,11 +816,17 @@
 
   // ---------------------------------------------------------------- SSE hook
   BF.hooks.push(function (evt, kind, dev_) {
-    if (evt.type === "render") { populateDev(); applyEnablement(); renderJobs(); return; }
+    if (evt.type === "render") {
+      populateDev(); applyEnablement(); renderJobs(); stepState();
+      const key = dev() + "|" + isReserved(dev());          // page opened, or the radio reserved or released, also from another page
+      if (key !== listKey) { listKey = key; loadDevices(false); }
+      (BF.state().running || []).forEach(function (j) { if (j.kind.indexOf("c_") === 0) showLive(j.kind); });
+      return;
+    }
     if (evt.type === "status" && evt.job && evt.job.kind.indexOf("c_") === 0) {
       if (evt.job.kind === "c_hfp" || evt.job.kind === "c_avrcp_watch") OP_JOBS[evt.job.id] = true;
       if (evt.event === "finished") hideOpPrompt(evt.job.id);
-      if (evt.event === "started") { $("c_result").classList.add("hidden"); resetLive(JOB_LABEL[evt.job.kind] + " (" + evt.job.id + ")"); }
+      if (evt.event === "started") { $("c_result").classList.add("hidden"); showLive(evt.job.kind); resetLive(JOB_LABEL[evt.job.kind] + " (" + evt.job.id + ")"); }
       if (evt.event === "finished") {
         consoleLine("[*] " + JOB_LABEL[evt.job.kind] + " " + evt.job.id + " finished (exit " + evt.job.exit_code + ")", evt.job.dev);
         setText("c_l_job", "idle (last: " + evt.job.id + ")");
@@ -804,9 +851,16 @@
     consoleLine(text, dev_);
   });
 
+  // the live panel belongs to the streaming tests; profile validations have their own progress
+  function showLive(kind) {
+    if (/conformance/.test(kind || "") || !$("c_live_group").classList.contains("hidden")) return;
+    $("c_live_group").classList.remove("hidden");
+    drawAll();
+  }
+
   // ---------------------------------------------------------------- wiring
   function wire() {
-    $("c_dev").addEventListener("change", function () { applyEnablement(); loadDevices(false); refreshInfo(true); });
+    $("c_dev").addEventListener("change", function () { failed = ""; applyEnablement(); loadDevices(false); refreshInfo(true); });
     $("c_reserve").addEventListener("click", async function () {
       const h = dev();
       if (h === null) return;
@@ -815,7 +869,7 @@
         const r = await post("/api/classic/reserve", { dev: h, on: on });
         consoleLine("[+] " + r.msg, h);
         await BF.refresh();
-        if (on) { await loadPreflight(); loadDevices(false); }
+        if (on) await loadPreflight();
       } catch (e) { consoleLine("[x] " + e.message, h); banner(e.message, true); }
     });
     $("c_scan").addEventListener("click", function () { loadDevices(true); });
@@ -917,6 +971,16 @@
       if (dev() !== null && isReserved(dev())) { loadDevices(false); refreshInfo(true); }
     });
     window.addEventListener("resize", drawAll);
+    document.querySelectorAll("[data-clear]").forEach(function (b) {    // "x Clear": empties the screen only, never a saved report
+      b.addEventListener("click", function () {
+        b.dataset.clear.split(" ").forEach(function (id) {
+          const n = $(id);
+          if (id === "c_console") { n.innerHTML = ""; return; }
+          n.classList.add("hidden");
+          n.querySelectorAll("tbody").forEach(function (t) { t.innerHTML = ""; });
+        });
+      });
+    });
     $("c_more").addEventListener("toggle", drawAll);                    // charts under the fold are drawn at their real width once it opens
   }
 
@@ -1147,7 +1211,7 @@
         CL.hops = null; CL.reconnects = 0; CL.active = 0; CL.total = 0; CL.last = null;
         $("cl_result").textContent = "";
         clMsg("Started " + r.job_id + " on " + BF.label(h) + ": " + (audio ? "streaming to " : "sending " + $("cl_kind").selectedOptions[0].text + " to ") + (local !== null ? BF.label(local) + " of the same unit (" + a + "), which stays reserved for Classic until you release it on the Bluetooth Classic tab" : a) +
-          ". The Bluetooth Classic tab shows the full live charts.");
+          ". The Bluetooth Classic Profile Tests tab shows the full live charts.");
       } catch (e) { clMsg("Could not start: " + e.message, true); }
     });
     BF.hooks.push(function (evt, kind, dev_) {

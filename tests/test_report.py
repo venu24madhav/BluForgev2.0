@@ -408,7 +408,7 @@ class Robustness(unittest.TestCase):
         self.assertTrue(html.startswith(b"<!doctype html>") and pdf.startswith(b"%PDF-"))
         self.assertEqual((ct, ct2), ("text/html; charset=utf-8", "application/pdf"))
         self.assertTrue(name.endswith(".html") and name2.endswith(".pdf"))
-        self.assertIn(b"not measured", html)
+        self.assertIn(b"not recorded", html)
 
     def test_fields_of_the_wrong_type_never_raise(self):
         doc = real_doc()

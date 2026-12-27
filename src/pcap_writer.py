@@ -85,3 +85,58 @@ class PcapWriter:
 
     def __exit__(self, *exc):
         self.close()
+
+
+# ------------------------------------------------------------------ one Classic run, from the kernel's HCI monitor
+H4_OF = {2: (DIR_SENT, 1), 3: (DIR_RECV, 4), 4: (DIR_SENT, 2), 5: (DIR_RECV, 2), 6: (DIR_SENT, 3), 7: (DIR_RECV, 3)}   # monitor opcode
+# Where secrets sit: HCI command opcode or event code -> (first byte, one past the last) of the parameters to blank
+SECRET_CMD = {0x040B: (6, 22), 0x040D: (6, None), 0x0C11: (1, None), 0x0430: (6, None), 0x0445: (6, None), 0x2017: (0, 16),
+              0x2019: (12, 28), 0x201A: (2, 18)}
+SECRET_EVT = {0x15: (1, None), 0x18: (6, 22)}
+SECRET_CC = (0x0C57, 0x0C7D, 0x2017)      # Command Complete of: read local OOB data (both forms), LE encrypt
+SMP_CIDS, SMP_KEYS = (6, 7), (0x06, 0x08, 0x0A)     # pairing channel; encryption, identity and signing keys
+
+
+def without_keys(opcode, p):
+    """The packet with link keys, PIN codes and pairing keys replaced by zeros (same length), so a capture can be handed on."""
+    a = b = None
+    if opcode == 2 and len(p) > 3:
+        hit = SECRET_CMD.get(p[0] | p[1] << 8)
+        if hit:
+            a, b = 3 + hit[0], 3 + hit[1] if hit[1] else None
+    elif opcode == 3 and len(p) > 2:
+        hit = SECRET_EVT.get(p[0])
+        if hit:
+            a, b = 2 + hit[0], 2 + hit[1] if hit[1] else None
+        elif p[0] == 0x0E and len(p) > 6 and (p[3] | p[4] << 8) in SECRET_CC:
+            a = 6
+    elif opcode in (4, 5) and len(p) > 9 and (p[1] >> 4) & 3 != 1 and (p[6] | p[7] << 8) in SMP_CIDS and p[8] in SMP_KEYS:
+        a = 9
+    if a is None or a >= len(p):
+        return p
+    b = len(p) if b is None else min(b, len(p))
+    return bytes(p[:a]) + bytes(b - a) + bytes(p[b:])
+
+
+class RunCapture:
+    """The packet capture of one Classic run. A full or failing disk ends the capture, never the test."""
+
+    def __init__(self, path, max_bytes=0):
+        self.name = os.path.basename(path)
+        self.w = PcapWriter(path, max_bytes)
+        self.error = None
+
+    def frame(self, opcode, payload, ts_ns):
+        way = H4_OF.get(opcode)
+        if way is None or self.error:
+            return
+        try:
+            self.w.write(way[0], bytes([way[1]]) + without_keys(opcode, bytes(payload)), ts_ns / 1e9)
+        except OSError as e:
+            self.error = str(e)
+
+    def close(self):
+        self.w.close()
+
+    def report(self):
+        return {"file": self.name, "packets": self.w.packets, "bytes": self.w.bytes, "complete": not (self.w.full or self.error)}

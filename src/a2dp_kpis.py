@@ -25,18 +25,18 @@ MIN_INTERVALS = 3               # fewer usable intervals than this: the throughp
 # the measurement is accurate to about 1 ms, and counts are whole numbers)
 KPIS = [
     ("connect_ms", 1, "Connection time", "ms", 0, "low", 20.0),
-    ("ready_ms", 1, "Ready to play (connect + A2DP setup)", "ms", 0, "low", 50.0),
-    ("start_answer_ms", 2, "Stream start: device answers START", "ms", 1, "low", 2.0),
-    ("first_audio_ms", 2, "Stream start: first audio accepted", "ms", 1, "low", 2.0),
-    ("delivered_pct", 4, "Audio delivered vs the codec's rate", "%", 1, "high", 1.0),
-    ("delivered_kbps", 4, "Audio data delivered (average, raw)", "kbit/s", 1, "high", 2.0),
-    ("worst_interval_pct", 4, "Worst interval, as % of the normal rate", "%", 1, "high", 2.0),
+    ("ready_ms", 1, "Time to streaming-ready (connection + A2DP set-up)", "ms", 0, "low", 50.0),
+    ("start_answer_ms", 2, "Stream start: DUT response to AVDTP START", "ms", 1, "low", 2.0),
+    ("first_audio_ms", 2, "Stream start: first audio packet acknowledged", "ms", 1, "low", 2.0),
+    ("delivered_pct", 4, "Sustained data rate vs negotiated codec rate", "%", 1, "high", 1.0),
+    ("delivered_kbps", 4, "Average audio data rate", "kbit/s", 1, "high", 2.0),
+    ("worst_interval_pct", 4, "Minimum one-second throughput (% of typical)", "%", 1, "high", 2.0),
     ("delivery_p50_ms", 5, "Packet delivery time, median", "ms", 1, "low", 1.0),
     ("delivery_p99_ms", 5, "Packet delivery time, 99th percentile", "ms", 1, "low", 1.0),
     ("jitter_ms", 5, "Jitter (mean change between packets)", "ms", 2, "low", 0.5),
     ("disconnects", 6, "Disconnects", "", 0, "low", 0.5),
-    ("device_suspends", 6, "Stream pauses asked for by the device", "", 0, "low", 0.5),
-    ("radio_drops", 6, "Audio dropped by the radio (flush events)", "", 0, "low", 0.5),
+    ("device_suspends", 6, "Stream suspensions requested by the DUT", "", 0, "low", 0.5),
+    ("radio_drops", 6, "Flushed audio packets (controller flush events)", "", 0, "low", 0.5),
     ("active_pct", 6, "Stream active", "%", 1, "high", 1.0),
 ]
 KPI_BY_KEY = {k[0]: k for k in KPIS}

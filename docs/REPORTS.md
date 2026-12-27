@@ -5,6 +5,20 @@ self-contained **HTML** file: the KPIs (link delay, jitter, RSSI, throughput and
 reported without one), the checks that say whether the measurement and the result file can be trusted, charts, and the raw sampling
 rows. Reports for HFP, AVRCP and connect cycling are the next step; they will use the same machinery (see "Adding a report").
 
+## The A2DP report (since 2026-12-27)
+An A2DP test (one run or a series) now gives the customer report of `src/report_a2dp_customer.py`: a KPI strip, *Key Observations*, connection
+timing per phase, connection details, stream and throughput with ACL packet counts and sizes, then the graphs. Averages only, and no
+PASS / FAIL. It replaces the layout described below for A2DP tests; that layout is still used for the interference stream, and for an
+A2DP test in which no run gave data. Profile checks without a streaming test keep their own report. *Key Observations* lists what was
+found on the device or the link, and any result that must not be used. It does not list what BluForge did not test.
+
+**Packet capture.** Every A2DP run saves `logs/classic/<run>.pcap` (HCI, opens in Wireshark). Download it with *Test 1 packets (PCAP)* next to the
+report links, or from `/api/classic/result/<run>.pcap`. Link keys, PIN codes and pairing keys are replaced by zeros; the audio and the Bluetooth
+addresses are in it. A capture stops at 200 MB, and none is made when less than 1 GB of disk is free; the test itself goes on.
+
+**Font.** The PDF is set in Century Gothic. The font is embedded only when its files are on the unit (`pdf_writer.FONT_DIRS`); otherwise the
+reader's computer supplies it or a similar one.
+
 ## Getting one
 * **On the page:** when a run finishes, its result box (Bluetooth Classic tab, and the line under *Realistic interference*) ends with
   `Report: View (HTML) | Download HTML | Download PDF | Result (JSON) | Samples (CSV)`.

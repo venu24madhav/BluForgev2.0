@@ -1795,6 +1795,41 @@ class Recorder:
             say("!", "could not save results (%s)" % e)
 
 
+RUN_CAPTURE_MAX = 200 * 1024 * 1024       # one run's packet capture stops growing here (about an hour of SBC audio)
+RUN_CAPTURE_FREE = 1024 * 1024 * 1024      # no capture when the disk has less free space than this
+_CAPTURES = []                             # captures of the run in progress
+
+
+def start_run_capture(rec):
+    """A pcap file next to the result, for every packet between BluForge and its radio during this run; None when it cannot be made."""
+    import pcap_writer
+    d = os.path.join(LOG_DIR, "classic")
+    try:
+        os.makedirs(d, exist_ok=True)
+        if shutil.disk_usage(d).free < RUN_CAPTURE_FREE:
+            say("!", "little disk space left: no packet capture is saved for this run")
+            return None
+        base, n = "%s_%s_%s" % (rec.stamp, rec.kind, rec.addr.replace(":", "")), 1
+        while os.path.exists(os.path.join(d, base + (".pcap" if n == 1 else "-%d.pcap" % n))):
+            n += 1
+        cap = pcap_writer.RunCapture(os.path.join(d, base + (".pcap" if n == 1 else "-%d.pcap" % n)), RUN_CAPTURE_MAX)
+    except OSError as e:
+        say("!", "no packet capture for this run (%s)" % e)
+        return None
+    _CAPTURES.append(cap)
+    return cap
+
+
+def end_run_captures():
+    """Close the captures of a run (also of one that failed before its stream started). Returns the report of the last one."""
+    out = None
+    while _CAPTURES:
+        cap = _CAPTURES.pop(0)
+        cap.close()
+        out = cap.report()
+    return out
+
+
 def stats(vals):
     v = [x for x in vals if x is not None]
     if not v:
@@ -1928,6 +1963,8 @@ def job_a2dp(a, bz):
     if acl_meter is not None:
         try:
             meter = acl_meter.AclMeter(bz.hci, late_limit_ms=getattr(a, "max_delay_ms", None), intervals=True).open()
+            if not load:
+                meter.capture = start_run_capture(rec)
             meter.start()
         except OSError as e:
             say("!", "HCI monitor unavailable (%s) - throughput falls back to hciconfig counters (not exact)" % e)
@@ -2148,6 +2185,8 @@ def job_a2dp(a, bz):
         raise
 
     prev_c = hci_counters(bz.hci)
+    if meter:
+        meter.start_sizes()
     prev_s = meter.snapshot_all() if meter else None
     first_s = prev_s
     prev_t = t_run0 = time.time()
@@ -2276,8 +2315,11 @@ def job_a2dp(a, bz):
         activity = meter.activity_report() if meter else None
         stream_control = meter.avdtp_report(sorted(seen_handles) or None) if meter else None
         stream_start = meter.start_report(sorted(seen_handles) or None) if meter else None
+        sizes = meter.size_range(sorted(seen_handles) or None) if meter else None
+        link = meter.link_report(addr) if meter else None
         if meter:
             meter.close()
+        capture = end_run_captures()
         pulse_resumes = None
         if keeper is not None:
             keeper.stop()
@@ -2314,7 +2356,7 @@ def job_a2dp(a, bz):
         "test": "load" if load else "a2dp", "addr": addr, "hci": bz.hci, "duration_s": dur, "source": a.source, "media": media,
         "codec": tp.get("codec"), "codec_detail": tp.get("sbc") or tp.get("config_hex"),
         "profile": info.get("profile"), "setup_ms": first_info.get("ready_ms"), "connect_ms": first_info.get("connect_ms"),
-        "connect_phases": first_info.get("connect_phases"),
+        "connect_phases": first_info.get("connect_phases"), "link": link, "pcap": capture,
         "stream_start": stream_start,
         "dut_firmware": getattr(a, "dut_firmware", None), "distance_m": getattr(a, "distance_m", None),
         "setup_note": getattr(a, "setup_note", None),
@@ -2358,6 +2400,9 @@ def job_a2dp(a, bz):
             summary["acl_total"] = {"seconds": tr["dt"], "tx_bytes": tr["tx_bytes"], "done_bytes": tr["done_bytes"],
                                     "rx_bytes": tr["rx_bytes"], "avg_tx_kbps": tr["tx_kbps"],
                                     "avg_done_kbps": tr["done_kbps"], "avg_rx_kbps": tr["rx_kbps"]}
+            if sizes and tr.get("tx_packets"):
+                summary["acl_total"].update({"tx_packets": tr["tx_packets"], "rx_packets": tr["rx_packets"],
+                                             "tx_min_bytes": sizes[0], "tx_max_bytes": sizes[1]})
     # The transport state is sampled every few seconds, which can alias with a regular stop/start cycle (the receiver suspending
     # every ~5 s): the exact time the other end held the stream suspended, from the signalling timestamps, counts too, and the
     # worse of the two decides.
@@ -2401,7 +2446,7 @@ def _file_sha256(path):
 
 
 def _series_row(r):
-    row = {k: r.get(k) for k in ("index", "file", "json_sha256", "error")}
+    row = {k: r.get(k) for k in ("index", "file", "json_sha256", "error", "pcap")}
     if r.get("kpis"):
         row.update({"pass": r["summary"].get("pass"), "kpis": r["kpis"]})
     return row
@@ -2443,13 +2488,17 @@ def job_a2dp_series(a, bz):
             entry["error"] = str(e)
             say("x", "run %d could not be completed: %s" % (i, e))
             rec.event("run_failed", run=i, error=str(e))
+        finally:
+            left = end_run_captures()              # a run that failed before its stream started: what was captured is kept
+        if left:
+            entry["pcap"] = left
         if sub.collect:
             got = sub.collect[0]
             S = got["summary"]
             base = S.get("saved_as")
             entry.update({"file": (os.path.basename(base) + ".json") if base else None,
                           "json_sha256": _file_sha256(base + ".json") if base else None,
-                          "summary": S, "samples": got["samples"],
+                          "summary": S, "samples": got["samples"], "pcap": S.get("pcap"),
                           "kpis": a2dp_kpis.run_kpis(S, got["samples"])})
             rec.event("run_done", run=i, passed=S.get("pass"), file=entry["file"])
         runs.append(entry)
@@ -2611,7 +2660,7 @@ def job_traffic(a, bz):
                     pass                    # the streams retry every RETRY_S: give them time to use the new pairing
                 else:
                     failures.append("the link was still refused after re-pairing the radios" if internal else
-                                    "the link was refused: pair %s again on the Bluetooth Classic tab" % addr)
+                                    "the link was refused: pair %s again on the Bluetooth Classic Profile Tests tab" % addr)
                     break
             for st_ in sess.streams:
                 if st_.note and st_.name not in noted:

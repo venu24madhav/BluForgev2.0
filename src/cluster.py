@@ -790,7 +790,7 @@ class Cluster:
         if u is None or not u.online:
             return 404, {}, b'{"error": "that resource is not available"}'
         try:
-            return self.call(u, "GET", "/api/classic/result/" + m.group(2), None, 20.0)
+            return self.call(u, "GET", "/api/classic/result/" + m.group(2), None, 120.0 if name.endswith(".pcap") else 20.0)
         except Exception as e:
             self.mark_offline(u, e)
             return 502, {}, json.dumps({"error": "resource %s did not answer: %s" % (u.eid, e)}).encode()

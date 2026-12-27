@@ -46,6 +46,9 @@ class Hf:
     vgs_after_slc = True
     drop_on = None                      # close the link when the AG sends a line starting with this
     can_reject = True
+    binds_anyway = False                # AT+BIND although the phone has no HF indicators
+    silent = False                      # accepts the channel and never says anything
+    fears_rfu = False                   # gives up when the phone sets reserved feature bits
     bad_command = None                  # one malformed command after the SLC
 
 
@@ -71,7 +74,7 @@ class FakeLink:
             script.append("AT+BIEV=2,80")
         if dut.bad_command:
             script.append(dut.bad_command)
-        self.script = script
+        self.script = [] if dut.silent else script
         self._next()
 
     def _next(self):
@@ -89,6 +92,14 @@ class FakeLink:
                 continue
             if self.dut.drop_on and line.startswith(self.dut.drop_on):
                 self.dead = True
+            if line.startswith("+BRSF: "):
+                f = int(line.split()[1])
+                if not f & hfp_ag.AG_CODEC_NEG:
+                    self.script = [c for c in self.script if not c.startswith("AT+BAC")]
+                if not f & hfp_ag.AG_HF_IND and not self.dut.binds_anyway:
+                    self.script = [c for c in self.script if not c.startswith(("AT+BIND", "AT+BIEV"))]
+                if f >> 15 and self.dut.fears_rfu:
+                    self.script = []
             if line in ("OK", "ERROR"):
                 self._next()
             elif line.startswith("+BCS: "):
@@ -183,7 +194,7 @@ class FakeStation:
         return {"requested": {"settings": "T2"}, "result": {"air_mode": "transparent", "link_type": "eSCO",
                                                              "tx_interval_slots": 12, "retrans_window_slots": 4}}
 
-    def sco_exchange(self, sco, codec, seconds, service=None):
+    def sco_exchange(self, sco, codec, seconds, service=None, stream=None, cap=None):
         self.t += seconds
         out = {"tx_bytes": 1000, "rx_bytes": 48000, "tx_pct": 100.0 if codec != "LC3-SWB" else None}
         if codec == "mSBC":
@@ -197,6 +208,9 @@ class FakeStation:
 
     def sco_released(self, t1):
         return True
+
+    def signal(self):
+        return 0
 
     def current(self):
         return self.links[-1] if self.links else None
@@ -212,26 +226,34 @@ def operator_for(st, answers=None):
         for key, ans in answers.items():
             if key in text:
                 return ans
+        if "start" in prompt["choices"]:
+            return "start"
+        if "play" in prompt["choices"]:
+            return "play"
+        if "hear the tone" in text:
+            return "yes"
         if "Answer the call" in text:
             lk.push("ATA")
-        elif "end the call" in text:
+        elif "End it on" in text:
             lk.push("AT+CHUP")
-        elif "REJECT" in text:
+        elif "Reject the call" in text:
             if not st.dut.can_reject:
                 return "cannot"
             lk.push("AT+CHUP")
-        elif "redial" in text:
+        elif "Redial" in text:
             lk.push("AT+BLDN")
-        elif "volume up or down" in text:
+        elif "volume up or volume down" in text:
             lk.push("AT+VGS=11")
-        elif "tone" in text:
-            return "yes"
-        elif "connect to this unit" in text:
+        elif "then switch it on" in text:
             st.incoming.append(FakeLink(st, st.dut))
             st.links.append(st.incoming[-1])
-        elif "disconnect now" in text:
+        elif "leave it off" in text:
             lk.dead = True
-        return "done"
+        for _ in range(20):
+            d = prompt["detect"]()
+            if d:
+                return cr.Operator.DETECTED if d is True else None
+        return None
     return cr.Operator(ask)
 
 
@@ -401,6 +423,60 @@ class Attended(unittest.TestCase):
         self.assertIn("sound server", proc(res, "slc_dut_connect")["reason"])
 
 
+class OtherPhones(unittest.TestCase):
+    TCS = ("HFP/HF/SLC/BV-08-C", "HFP/HF/SLC/BV-10-C", "HFP/HF/SLC/BI-01-C", "HFP/HF/ACC/BV-05-C", "HFP/HF/HFI/BI-01-C")
+
+    def test_good_headset(self):
+        _st, res = run()
+        self.assertEqual(proc(res, "other_phones")["verdict"], cr.PASS, proc(res, "other_phones"))
+        for tid in self.TCS + ("HFP/HF/CLI/BV-01-C", "HFP/HF/OCA/BV-01-C", "HFP/HF/CIT/BV-01-C", "HFP/HF/TCA/BV-03-C"):
+            self.assertEqual(tc(res, tid)["verdict"], cr.PASS, tc(res, tid))
+
+    def check_fail(self, attr, value, tid):
+        d = Hf()
+        setattr(d, attr, value)
+        _st, res = run(d, procedures=["other_phones"])
+        self.assertEqual(tc(res, tid)["verdict"], cr.FAIL, tc(res, tid))
+        self.assertEqual(tc(res, "HFP/HF/SLC/BV-08-C")["verdict"], cr.PASS)
+
+    def test_bind_to_a_phone_without_indicators_fails(self):
+        self.check_fail("binds_anyway", True, "HFP/HF/SLC/BV-10-C")
+
+    def test_reserved_bits_not_ignored_fails(self):
+        self.check_fail("fears_rfu", True, "HFP/HF/SLC/BI-01-C")
+
+    def test_dropping_on_unknown_message_fails(self):
+        self.check_fail("drop_on", "+BLUFORGE", "HFP/HF/HFI/BI-01-C")
+
+    def test_simple_headset_is_not_applicable(self):
+        d = Hf()
+        d.brsf, d.sdp_features = hfp_ag.HF_CLIP | hfp_ag.HF_VOL, 0x0014
+        _st, res = run(d)
+        for tid in ("HFP/HF/SLC/BV-08-C", "HFP/HF/SLC/BV-10-C", "HFP/HF/ACC/BV-05-C"):
+            self.assertEqual(tc(res, tid)["verdict"], cr.NA, tid)
+        self.assertEqual(tc(res, "HFP/HF/SLC/BI-01-C")["verdict"], cr.PASS)
+
+
+class SilentDevice(unittest.TestCase):
+    def test_one_failure_and_no_tester_errors(self):
+        d = Hf()
+        d.silent = True
+        st, res = run(d)
+        self.assertEqual(proc(res, "slc_tester")["verdict"], cr.FAIL)
+        for p in ("audio_cvsd", "volume", "call_by_ag", "other_phones"):
+            self.assertEqual(proc(res, p)["verdict"], cr.NOT_RUN, proc(res, p))
+            self.assertIn("did not complete", proc(res, p)["reason"])
+        self.assertNotIn(cr.ERROR, {t["verdict"] for t in res["testcases"]})
+        self.assertEqual(len(st.links), 2)                    # the test itself and one retry
+
+
+class NothingHappens(unittest.TestCase):
+    def test_pressed_but_nothing_sent_fails_and_silence_does_not(self):
+        for ans, want in (("nothing happened", cr.FAIL), (None, cr.INCONC)):
+            _st, res = run(attended=True, procedures=["incoming_answer"], answers={"Answer the call": ans})
+            self.assertEqual(proc(res, "incoming_answer")["verdict"], want, ans)
+
+
 class Report(unittest.TestCase):
     def test_report_written(self):
         _st, res = run()
@@ -413,18 +489,27 @@ class Report(unittest.TestCase):
             self.assertTrue(summary["pass"], summary)
             with open(os.path.join(folder, "report.html"), encoding="utf-8") as f:
                 page = f.read()
-            for s in ("HFP profile test report", "What the device supports", "Key performance indicators", "Use cases",
-                      "How to read this report", "SLC/BV-06-C", "Industry target (HFP sets no number)",
-                      "HFP v1.10 Table 6.14", "not a Bluetooth SIG qualification", "of the 144 HFP Hands-Free test cases",
-                      "Century Gothic", "\u2264 1000 ms"):
+            for s in ("HFP Voice Call Performance Report", "Key observations", "Time to call-ready", "Call functions",
+                      "Performance KPIs", "Industry target", "HFP v1.10 Table 6.14", "Outside the scope of this test",
+                      "not a Bluetooth SIG qualification", "of the 144 Hands-Free test cases", "\u2264 1000 ms", "<svg"):
                 self.assertIn(s, page)
-            self.assertNotIn("<svg class=\"chart", page)
+            for s in ("SLC/BV-06-C", "AT+BCS=2", "None"):      # test cases and raw commands are not for the customer
+                self.assertNotIn(s, page)
             with open(os.path.join(folder, "report.pdf"), "rb") as f:
                 self.assertTrue(f.read().startswith(b"%PDF-"))
             with open(os.path.join(folder, "report.json"), encoding="utf-8") as f:
                 json.load(f)
             self.assertTrue(os.path.isfile(os.path.join(d, "classic", "20261215-100000_hfpconf_%s.json"
                                                         % ADDR.replace(":", ""))))
+
+    def test_unreachable_device_is_not_called_unsupported(self):
+        st = FakeStation(Hf())
+        st.sdp_raw = lambda: (False, "the DUT did not answer (3 attempts)")
+        res = hf.run(st, operator_for(st), None, {}, say=lambda *a: None, emit=lambda **k: None)
+        v = {p: r["verdict"] for p, r in res["procedures"].items()}
+        self.assertEqual(v["sdp_record"], cr.ERROR)
+        self.assertNotIn(cr.NA, v.values())
+        self.assertEqual(v["slc_tester"], cr.NOT_RUN)
 
     def test_failure_names_spec_section_and_test_case(self):
         import report_hfp_conf as rh
@@ -435,16 +520,46 @@ class Report(unittest.TestCase):
                                        "hfp"))
         self.assertEqual(m["verdict"]["level"], "fail")
         titles = [x["title"] for x in m["sections"]]
-        self.assertEqual(titles[:3], ["What the device supports", "Key performance indicators", "Use cases"])
-        # the use case names what went wrong and the spec section
-        uc = [r for r in m["sections"][2]["blocks"][0]["rows"] if r[0].get("status") == "fail"]
-        self.assertTrue(uc)
+        self.assertEqual([t for t in titles if t in ("Call functions", "Test set-up", "Performance KPIs", "Traceability")],
+                         ["Call functions", "Test set-up", "Performance KPIs", "Traceability"])
+        # the call function names what went wrong and the spec section
+        rows = next(x for x in m["sections"] if x["title"] == "Call functions")["blocks"][0]["rows"]
+        bad = [r for r in rows if r[2].get("status") == "fail"]
+        self.assertTrue(bad)
+        self.assertIn("4.2.1.1", bad[0][1]["text"])
         self.assertIn("4.2.1.1", m["verdict"]["detail"])
-        # the appendix lists the failed SIG test case
-        app = m["sections"][4]["blocks"][1]["rows"]
-        self.assertTrue(any("SLC/BV-02-C FAIL" in r[4]["text"] for r in app))
-        self.assertNotIn("cards", m)
-        self.assertNotIn("plain", m)
+        self.assertEqual(m["plain"]["checks"][0][0], "fail")              # failures come first in the key observations
+        self.assertEqual(len(m["cards"]), 4)
+
+    def test_failures_on_a_weak_signal_are_not_blamed_on_the_device(self):
+        import report_hfp_conf as rh
+        _st, res = run()
+        # a weak signal can explain failed call audio, never a volume button that sent no command
+        for failed, rssi, level in (("audio_msbc", 0, "fail"), ("audio_msbc", -26, "invalid"), ("volume", 0, "fail"), ("volume", -26, "fail")):
+            for p in ("audio_msbc", "volume"):
+                res["procedures"][p]["verdict"] = cr.FAIL if p == failed else cr.PASS
+            res["procedures"]["audio_cvsd"]["evidence"]["rssi"] = rssi
+            m = rh.build(conf_report.build(res, {"addr": ADDR, "hci": 1, "started": "2026-12-15T10:00:00+00:00", "stamp": "x"}, "hfp"))
+            self.assertEqual(m["verdict"]["level"], level, (failed, rssi))
+        self.assertIn("The signal was weak", m["verdict"]["detail"])
+
+    def test_report_shows_voice_quality_and_delay_and_never_invents_them(self):
+        import report_hfp_conf as rh
+        _st, res = run()
+        ev = {c: res["procedures"][c]["evidence"] for c in ("audio_cvsd", "audio_msbc")}
+        ev["audio_cvsd"].update(delay={"ms": None, "reason": "the device cancels its echo"}, quality={"mos": None, "reason": "no loss data"})
+        ev["audio_msbc"].update(delay={"ms": 80.0}, quality={"mos": 4.0, "mos_no_loss": 4.1, "lost_pct": 1.0})
+        res["kpis"] = hf.kpis(res["procedures"], res["profile"])
+
+        def model():
+            m = rh.build(conf_report.build(res, {"addr": ADDR, "hci": 1, "started": "2026-12-15T10:00:00+00:00", "stamp": "x"}, "hfp"))
+            return m, " ".join("%s %s" % x for x in m["findings"])
+        m, text = model()
+        self.assertEqual(m["cards"][1]["metric"], "4.0 of 5")
+        self.assertIn("at most 80 ms", text)                              # BluForge's own share unknown: an upper bound
+        self.assertIn("not measured, the DUT cancels its echo", text)
+        ev["audio_msbc"]["delay"]["own_ms"] = [20, 35]
+        self.assertIn("HD voice (mSBC) 45 to 60 ms", model()[1])
 
 
 class Kpis(unittest.TestCase):
@@ -467,7 +582,7 @@ class Kpis(unittest.TestCase):
         self.assertEqual((link["basis"], link["source"], link["verdict"]), ("spec", "HFP v1.10 Table 6.14", cr.PASS))
         self.assertEqual(k[("Calls", "Incoming call rejected on the device")]["verdict"], hf.NOT_CHECKED)
         for r in res["kpis"]:                   # every spec target names a section; no industry target claims one
-            self.assertTrue(r["source"].startswith(hf.SPEC) if r["basis"] == "spec" else r["source"] == hf.INDUSTRY, r)
+            self.assertTrue(r["source"].startswith(hf.SPEC) if r["basis"] == "spec" else r["source"] in (hf.INDUSTRY, hf.S_DELAY), r)
 
     def test_below_target_is_not_a_spec_failure(self):
         _st, res = run()
@@ -480,14 +595,30 @@ class Kpis(unittest.TestCase):
         self.assertEqual(k[("HD voice (mSBC)", "Call audio link set-up time")]["verdict"], hf.BELOW)
         self.assertEqual(k[("HD voice (mSBC)", "Microphone audio dropouts (pauses over 20 ms)")]["verdict"], hf.BELOW)
         self.assertEqual(k[("HD voice (mSBC)", "HD voice frames lost or corrupted")]["verdict"], hf.BELOW)
-        # where the radio reports each packet's status, that figure is used instead of the frame analysis
+        # the radio's own report never hides lost frames; it counts when it shows more loss than the frames
+        r["evidence"]["audio"]["packet_status"] = {"ok": 1000, "possibly_invalid": 0, "no_data": 0, "partially_lost": 0}
+        k = {(x["area"], x["kpi"]): x for x in hf.kpis(res["procedures"], res["profile"])}
+        self.assertEqual(k[("HD voice (mSBC)", "HD voice frames lost or corrupted")]["verdict"], hf.BELOW)
         r["evidence"]["audio"]["packet_status"] = {"ok": 990, "possibly_invalid": 6, "no_data": 0, "partially_lost": 4}
+        r["evidence"]["audio"]["msbc"] = {"frames_ok": 399, "frames_lost": 1, "frames_bad": 0, "frame_error_pct": 0.25}
         k = {(x["area"], x["kpi"]): x for x in hf.kpis(res["procedures"], res["profile"])}
         pk = k[("HD voice (mSBC)", "Voice packets damaged or lost on the radio link (reported by the radio)")]
         self.assertEqual(pk["verdict"], cr.PASS)
         self.assertIn("1.0 % (10 of 1000: 6 possibly invalid, 4 partially lost)", pk["measured"])
         self.assertNotIn(("HD voice (mSBC)", "HD voice frames lost or corrupted"), k)
         self.assertNotIn(cr.FAIL, {x["verdict"] for x in k.values()})
+
+    def test_radio_that_hides_losses_is_not_trusted_for_normal_voice(self):
+        _st, res = run()
+        P = res["procedures"]
+        P["audio_msbc"]["evidence"]["audio"].update(packet_status={"ok": 446}, msbc={
+            "frames_ok": 419, "frames_lost": 13, "frames_bad": 0, "frame_error_pct": 3.01})
+        P["audio_cvsd"]["evidence"]["audio"]["packet_status"] = {"ok": 900}
+        P["audio_cvsd"]["evidence"]["quality"] = {"mos": 3.3, "mos_no_loss": 3.3, "lost_pct": 0.0}
+        hf.voice_results({}, P, lambda *a: None)
+        k = [x for x in hf.kpis(P, res["profile"]) if x["area"] == "Normal voice (CVSD)" and x["kpi"].startswith(("Voice packets", "Voice quality"))]
+        self.assertEqual([x["verdict"] for x in k], [hf.NOT_CHECKED] * 2)
+        self.assertIn("does not reliably report lost packets", k[0]["measured"])
 
     def test_unexpected_drop_counted(self):
         _st, res = run()

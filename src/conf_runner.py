@@ -26,6 +26,7 @@ import conf_catalog as cat
 import conf_sbc as sbc
 import conf_sdp
 import conf_trace as tr
+import dut_control
 
 PASS, FAIL, INCONC, NA, NOT_RUN, ERROR = "PASS", "FAIL", "INCONCLUSIVE", "NOT APPLICABLE", "NOT RUN", "ERROR"
 ORDER = ["sdp_record", "avdtp_tester_setup", "sbc_capabilities", "negotiated_config", "delay_reporting",
@@ -48,10 +49,10 @@ class Skip(Exception):
 
 
 # --------------------------------------------------------------------------------------------- audio test signals
-def tone_pcm(seconds, left=True, right=True, freq=440.0, rate=48000):
-    """s16le stereo PCM: a -12 dBFS sine on the selected channels (silence on the others)."""
+def tone_pcm(seconds, left=True, right=True, freq=440.0, rate=48000, level=100):
+    """s16le stereo PCM: a sine on the selected channels (silence on the others); level 100 % = -12 dBFS."""
     n = int(rate * seconds)
-    amp = 0.25 * 32767
+    amp = 0.25 * 32767 * level / 100.0
     w = 2 * math.pi * freq / rate
     a = array.array("h", bytes(4 * n))
     for i in range(n):
@@ -68,27 +69,49 @@ class Operator:
     """Asks the person at the bench. `ask_fn(prompt) -> answer or None` does the actual I/O (stdin JSON lines from the
     GUI, an interactive terminal, or nothing). Mode "none" answers every prompt with None (not answered)."""
 
-    def __init__(self, ask_fn=None, emit=None):
-        self.ask_fn = ask_fn
+    def __init__(self, ask_fn=None, emit=None, control=None):
+        """control: dut_control.Control, how the device's own actions are started (default: by a person at its buttons)."""
+        self.control = control or dut_control.Control(None, "")
+        self.ask_fn = None if self.control.mode == "ssh" else ask_fn
         self.emit = emit or (lambda **k: None)
         self.n = 0
         self.log = []
 
     @property
-    def present(self):
+    def person(self):
+        """Somebody answers questions."""
         return self.ask_fn is not None
 
-    def ask(self, text, choices, timeout=180):
+    @property
+    def present(self):
+        """The device can be made to act: by a person, or by commands over SSH."""
+        return self.person or self.control.mode == "ssh"
+
+    @property
+    def listener(self):
+        """Somebody is there and the device has a speaker to listen to."""
+        return self.person and not self.control.board
+
+    DETECTED = "detected"
+
+    def ask(self, text, choices, timeout=180, detect=None, **info):
+        """detect: optional function; when it returns True the prompt closes by itself with the answer DETECTED, so the
+        person only acts on the device. info: extra fields for the screen (title, hint, labels, step, steps, plan ...)."""
         self.n += 1
         pid = "p%d" % self.n
-        prompt = {"id": pid, "text": text, "choices": list(choices), "timeout": timeout}
+        prompt = dict(info, id=pid, text=text, choices=list(choices), timeout=timeout, auto=detect is not None,
+                      ends_at=round(time.time() + timeout, 1))
         self.emit(m="prompt", **prompt)
-        ans = self.ask_fn(prompt) if self.ask_fn else None
-        if ans is not None and ans not in choices:
+        ans = self.ask_fn(dict(prompt, detect=detect)) if self.ask_fn else None
+        if ans is not None and ans not in choices and not (detect is not None and ans == self.DETECTED):
             ans = None
         self.emit(m="prompt_done", id=pid, answer=ans)
         self.log.append({"id": pid, "text": text, "answer": ans})
         return ans
+
+    def note(self, text):
+        """A short message on the prompt that is open now (for example: another button than the one asked for)."""
+        self.emit(m="prompt_note", id="p%d" % self.n, text=text)
 
 
 # --------------------------------------------------------------------------------------------- run context
@@ -102,6 +125,80 @@ class Ctx:
         self.windows = {}
         self._dec = None
         self._dec_at = None
+        self.selected = []                 # procedures of this run (the step list at the device is made from them)
+        self.level = 100                   # loudness of the test tones, % of the normal level
+        self.operator_ready = None         # None: not asked yet; True: a person is at the DUT; or the reason nobody is
+        self.plan, self.plan_done = [], []
+
+    # ---- actions of the device under test: by hand, by a command shown on the page, or by a command over SSH
+    def steps(self):
+        """The labels of the steps at the device, in order (each profile has its own)."""
+        return []
+
+    def need_operator(self, what):
+        """Make sure the device can be made to act. A person is asked once, with the whole list of steps."""
+        if not self.op.present:
+            raise Skip(NOT_RUN, "needs an operator %s" % what)
+        if self.op.control.mode == "ssh":
+            return
+        if self.operator_ready is None:
+            self.plan = self.steps()
+            console = self.op.control.mode == "console"
+            ans = self.op.ask("Open a terminal on the device and keep this page in view. BluForge shows one command at a time and "
+                              "moves on by itself when it sees the action." if console else
+                              "Go to the device and keep this page in view. BluForge shows one short step at a time and moves on "
+                              "by itself when it sees the action.", ["start", "skip"], timeout=300,
+                              title="%d short step%s at the device" % (len(self.plan), "" if len(self.plan) == 1 else "s"),
+                              plan=self.plan, done=[], device=self.profile.get("name"),
+                              hint="The device must be switched on, within about 1 m, and not connected to a phone.",
+                              labels={"start": "I am at the device's terminal - start" if console else "I am at the device - start",
+                                      "skip": "Skip these steps"})
+            self.operator_ready = True if ans == "start" else "skipped by the operator" if ans == "skip" else "no operator responded"
+        if self.operator_ready is not True:
+            raise Skip(NOT_RUN, self.operator_ready)
+
+    def step(self, label, text, choices, detect, timeout, hint="", labels=None, **info):
+        n = self.plan.index(label) + 1 if label in self.plan else len(self.plan_done) + 1
+        ans = self.op.ask(text, choices, timeout=timeout, detect=detect, title=label, hint=hint, labels=labels or {},
+                          step=n, steps=max(len(self.plan), n), plan=self.plan, done=list(self.plan_done),
+                          device=self.profile.get("name"), **info)
+        self.plan_done = [d for d in self.plan_done if d[0] != label]
+        self.plan_done.append([label, "ok" if ans == Operator.DETECTED or ans == "yes" else "other"])
+        return ans
+
+    def act(self, action, label, text, choices, detect, timeout, hint="", labels=None):
+        """One action of the device. `detect` looks at the Bluetooth traffic and decides, whoever starts the action.
+        -> DETECTED, one of `choices`, or None (nothing seen). Raises Skip(NOT_RUN) when the action could not be started."""
+        c = self.op.control
+        if c.mode == "ssh":
+            if not c.command(action):
+                raise Skip(NOT_RUN, "no command is set for '%s' on the device" % dut_control.ACTIONS[action])
+            self.say("*", "device command: %s" % dut_control.ACTIONS[action])
+            seen, err = dut_control.wait_action(c.start(action), detect, self.st.now, self.st.pump, self.st.stopped)
+            self.op.log.append({"id": "ssh", "text": "%s: %s" % (dut_control.ACTIONS[action], c.command(action)),
+                                "answer": "seen on Bluetooth" if seen else err or "nothing seen on Bluetooth"})
+            if err:
+                self.say("!", err)
+                raise Skip(NOT_RUN, "'%s' could not be started: %s" % (dut_control.ACTIONS[action], err))
+            return Operator.DETECTED if seen else None
+        if c.mode == "console":
+            cmd = c.command(action)
+            names = {"nothing happened": "I ran it, nothing happened", "no such button": "Not supported by the device",
+                     "cannot": "Not supported by the device"}
+            return self.step(label, "Run this command on the device." if cmd else
+                             "On the device, use its own software to: %s." % dut_control.ACTIONS[action].lower(),
+                             choices, detect, timeout, labels={k: names.get(k, k) for k in choices}, command=cmd)
+        return self.step(label, text, choices, detect, timeout, hint, labels)
+
+    def step_name(self, by_hand, by_command):
+        return by_command if self.op.control.mode in ("ssh", "console") else by_hand
+
+    def released_by_dut(self, t0, channels):
+        """The DUT closed the profile's channel, or the link ended for any reason but this unit's own release (0x16)."""
+        dec = self.decode()
+        hs = set(dec.handles_of(self.st.addr))
+        return any(c["closed_t"] and c["closed_t"] >= t0 and c["closed_by"] == "dut" for c in channels(dec)) or \
+            any(d["t"] >= t0 and d["handle"] in hs and d["reason"] != 0x16 for d in dec.disconnects)
 
     def decode(self):
         """Decoder over the WHOLE capture so far (channel state needs the history), or None without a trace."""
@@ -129,6 +226,10 @@ class Ctx:
             self.st.pump(1.5)
 
     def ensure_stream_ready(self, timeout=30):
+        """A stream from this unit (source) to the DUT (sink). A device that can be both, such as a Linux board, may have connected
+        the other way round: that connection is released first."""
+        if str((self.st.transport() or {}).get("uuid") or "").startswith("0000110b"):
+            self.ensure_disconnected()
         if self.st.transport() is None:
             self.st.connect_a2dp(timeout)
             if not self.st.wait(lambda: self.st.transport() is not None, 15):
@@ -387,8 +488,10 @@ def p_delay_reporting(ctx):
         "%d report(s)" % len(reps) if reps else "no Delay Report seen yet", ("dut", "DELAYREPORT"))
     if reps:
         vals = [x["cmd"].get("delay_ms") for x in reps if x["cmd"].get("delay_ms") is not None]
-        chk(checks, "Reported delay is plausible (0-5000 ms)", bool(vals) and all(0 < v <= 5000 for v in vals),
+        chk(checks, "Reported delay is plausible (0-5000 ms)", bool(vals) and all(0 <= v <= 5000 for v in vals),
             ", ".join("%.1f ms" % v for v in vals[:5]) or "undecodable")
+        if vals and not any(vals):
+            notes.append("the DUT reports a delay of 0 ms: allowed, but a phone then cannot keep video in step with the sound")
     return checks, notes, {"reports": len(reps)}
 
 
@@ -396,7 +499,7 @@ def p_avdtp_tester_start_suspend(ctx):
     ctx.ensure_stream_ready()
     checks, notes = [], []
     t0 = ctx.st.now()
-    ctx.st.start_audio(tone_pcm(2.0))
+    ctx.st.start_audio(tone_pcm(2.0, level=ctx.level))
     active = ctx.st.wait(lambda: (ctx.st.transport() or {}).get("state") == "active", 10)
     chk(checks, "Stream started (transport active)", active, "active" if active else "transport never became active")
     _signal_check(checks, ctx, t0, "START", "tester")
@@ -418,7 +521,7 @@ def p_avdtp_tester_start_suspend(ctx):
     if dut_sus:
         notes.append("the DUT suspended the stream itself %d time(s)" % len(dut_sus))
     t2 = ctx.st.now()
-    ctx.st.start_audio(tone_pcm(2.0))
+    ctx.st.start_audio(tone_pcm(2.0, level=ctx.level))
     again = ctx.st.wait(lambda: (ctx.st.transport() or {}).get("state") == "active", 10)
     ctx.st.pump(2.0)
     chk(checks, "Stream restarts after suspend", again, "active again" if again else "did not restart")
@@ -460,32 +563,62 @@ def p_media_transport(ctx):
     return checks, notes, {"media_channels": len(med)}
 
 
+STEP_LEFT, STEP_RIGHT, STEP_STEADY = "Tone on the left", "Tone on the right", "Steady tone"
+STEP_CONNECT, STEP_RELEASE = "Switch off and on", "Switch off"
+CONNECT_TEXT = "Switch the device off, wait 3 seconds, then switch it on. It should connect to BluForge by itself."
+CONNECT_HINT = "Earbuds: put both in the case, close it, then take them out. Do not use a phone."
+RELEASE_TEXT = "Switch the device off and leave it off."
+RELEASE_HINT = "Earbuds: put both in the case and close it. This is the last step."
+
+
+class A2dpCtx(Ctx):
+    def steps(self):
+        dec, out = self.profile["declared"], []
+        cmd = self.op.control.mode == "console"
+        if "audio_listening" in self.selected and self.op.listener and dec.get("listener") is not False:
+            out += ([] if dec.get("mono") else [STEP_LEFT, STEP_RIGHT]) + [STEP_STEADY]
+        if "dut_initiated_setup" in self.selected and dec.get("dut_can_connect") is not False:
+            out.append("Connect" if cmd else STEP_CONNECT)
+        if "dut_initiated_release" in self.selected and dec.get("dut_can_disconnect") is not False:
+            out.append("Disconnect" if cmd else STEP_RELEASE)
+        return out
+
+
 def p_audio_listening(ctx):
-    if not ctx.op.present:
+    if ctx.op.control.board:
+        raise Skip(NA, "the device has no speaker (entered for this test); the stream itself is checked in 'Media transport'")
+    if not ctx.op.person:
         raise Skip(NOT_RUN, "needs an operator to listen to the DUT")
     if ctx.profile["declared"].get("listener") is False:
         raise Skip(NA, "operator declared that nobody can listen to this DUT")
+    ctx.need_operator("to listen to the DUT")
     ctx.ensure_stream_ready()
     checks, notes = [], []
     mono = ctx.profile["declared"].get("mono")
     sides = [("left", True, False), ("right", False, True)] if not mono else []
     for side, l, r in sides:
-        ctx.st.start_audio(tone_pcm(2.0, left=l, right=r))
+        ctx.st.start_audio(tone_pcm(2.0, left=l, right=r, level=ctx.level))
         ctx.st.pump(1.0)
-        ans = ctx.op.ask("Playing a tone in the %s channel only. Where do you hear it?" % side.upper(),
-                         ["left", "right", "both", "none", "single speaker"])
+        ans = ctx.step(STEP_LEFT if l else STEP_RIGHT,
+                       "Playing a tone in the %s channel only. Where do you hear it?" % side.upper(),
+                       ["left", "right", "both", "none", "single speaker"], None, 180,
+                       labels={"left": "Left", "right": "Right", "both": "Both sides", "none": "I hear nothing",
+                               "single speaker": "The device has only one speaker"})
+        ctx.plan_done[-1][1] = "ok" if ans == side else "other"
         ctx.st.stop_audio()
         if ans == "single speaker":
             ctx.profile["declared"]["mono"] = True
             notes.append("operator: single-speaker DUT, channel checks skipped")
+            ctx.plan = [x for x in ctx.plan if x not in (STEP_LEFT, STEP_RIGHT)]
             break
         chk(checks, "Tone in the %s channel is heard on the %s side only" % (side, side),
             None if ans is None else ans == side, "operator answered: %s" % (ans or "no answer"))
         ctx.st.pump(1.0)
-    ctx.st.start_audio(tone_pcm(2.0))
+    ctx.st.start_audio(tone_pcm(2.0, level=ctx.level))
     ctx.st.pump(1.0)
-    ans = ctx.op.ask("Playing a steady tone on both channels. Is it continuous, with no drop-outs, clicks or "
-                     "distortion? (Listen for about 10 seconds.)", ["yes", "no"])
+    ans = ctx.step(STEP_STEADY, "Playing a steady tone on both channels. Is it continuous, with no drop-outs, clicks or "
+                   "distortion?", ["yes", "no"], None, 180, hint="Listen for about 10 seconds.",
+                   labels={"yes": "Yes, it is clean", "no": "No"})
     ctx.st.stop_audio()
     chk(checks, "Steady tone is rendered cleanly", None if ans is None else ans == "yes",
         "operator answered: %s" % (ans or "no answer"))
@@ -514,26 +647,45 @@ def p_avdtp_tester_release(ctx):
     return checks, notes, {}
 
 
+def dut_stream_role(dec, addr, t0, transport):
+    """"sink", "source" or None (not known): the role the DUT took in the stream it set up after t0. A Linux device is often both a
+    music source and a sink, and only a stream in which it is the sink says anything about the A2DP Sink test cases."""
+    sets = [x for x in dec.txs(addr, "SET_CONFIGURATION", initiator="dut") if x["t_cmd"] >= t0 and x["result"] == "accept"]
+    seps = {}
+    for x in dec.txs(addr, "DISCOVER", initiator="dut"):              # this unit's endpoints, as it listed them to the DUT
+        for sep in (x.get("rsp") or {}).get("seps") or []:
+            seps[sep["seid"]] = sep["tsep"]
+    ours = seps.get(sets[0]["cmd"].get("acp_seid")) if sets else None
+    if ours is None:
+        ours = {"0000110a": "SRC", "0000110b": "SNK"}.get(str((transport or {}).get("uuid") or "")[:8])
+    return {"SRC": "sink", "SNK": "source"}.get(ours)
+
+
 def p_dut_initiated_setup(ctx):
     if not ctx.op.present:
         raise Skip(NOT_RUN, "needs an operator to make the DUT connect")
     if ctx.profile["declared"].get("dut_can_connect") is False:
         raise Skip(NA, "DUT profile: the DUT cannot initiate a connection")
+    ctx.need_operator("to make the DUT connect")
     ctx.ensure_disconnected()
     t0 = ctx.st.now()
-    ans = ctx.op.ask("Make the DUT connect to this unit now (for example take the earbuds out of the case, or switch "
-                     "the speaker off and on). Press 'done' once it is connected, or 'cannot' if this DUT never "
-                     "connects by itself.", ["done", "cannot"], timeout=180)
+    ans = ctx.act("connect", ctx.step_name(STEP_CONNECT, "Connect"), CONNECT_TEXT, ["cannot"],
+                  lambda: ctx.st.transport() is not None, 120, CONNECT_HINT, {"cannot": "It does not connect by itself"})
     if ans == "cannot":
         ctx.profile["declared"]["dut_can_connect"] = False
         raise Skip(NA, "operator: the DUT cannot initiate a connection")
     checks, notes = [], []
-    up = ctx.st.wait(lambda: ctx.st.transport() is not None, 30 if ans == "done" else 60)
-    chk(checks, "Stream set up after the DUT connected", up, "transport present" if up else "no media transport")
+    up = ctx.st.wait(lambda: ctx.st.transport() is not None, 30 if ans == Operator.DETECTED else 5)
+    # nothing was seen and no answer was given: that says nothing about the DUT, so it is not a failure
+    chk(checks, "Stream set up after the DUT connected", True if up else False if ans else None,
+        "transport present" if up else "no media transport" if ans else "no connection seen in time, no answer given")
     dec = ctx.decode()
     if dec is None:
         chk(checks, "DUT-initiated AVDTP exchanges", None, "no HCI trace")
         return checks, notes, {}
+    if up and dut_stream_role(dec, ctx.st.addr, t0, ctx.st.transport()) == "source":
+        raise Skip(INCONC, "the device connected as a music source, not as a receiver (sink), so this connection says nothing about its "
+                           "A2DP Sink. Its connect command must ask for the phone's Audio Source service (UUID 0000110a)")
     sig = [c for c in dec.avdtp_channels(ctx.st.addr, "signalling") if c["opened_t"] and c["opened_t"] >= t0]
     by_dut = bool(sig) and sig[0]["initiator"] == "dut"
     chk(checks, "DUT opened the AVDTP signalling channel", by_dut if sig else None,
@@ -565,11 +717,17 @@ def p_dut_initiated_release(ctx):
         raise Skip(NOT_RUN, "needs an operator to make the DUT disconnect")
     if ctx.profile["declared"].get("dut_can_disconnect") is False:
         raise Skip(NA, "DUT profile: the DUT cannot initiate a disconnection")
+    ctx.need_operator("to make the DUT disconnect")
     ctx.ensure_stream_ready()
+    ctx.st.pump(2.0)
     t0 = ctx.st.now()
-    ans = ctx.op.ask("Make the DUT disconnect now (for example put the earbuds back in the case, or switch the "
-                     "speaker off). Press 'done' once it has disconnected, or 'cannot'.", ["done", "cannot"],
-                     timeout=180)
+
+    def released():
+        if ctx.decode() is None:
+            return ctx.st.transport() is None
+        return ctx.released_by_dut(t0, lambda d: d.avdtp_channels(ctx.st.addr))
+    ans = ctx.act("disconnect", ctx.step_name(STEP_RELEASE, "Disconnect"), RELEASE_TEXT, ["cannot"], released, 90,
+                  RELEASE_HINT, {"cannot": "The device cannot be switched off"})
     if ans == "cannot":
         ctx.profile["declared"]["dut_can_disconnect"] = False
         raise Skip(NA, "operator: the DUT cannot initiate a disconnection")
@@ -611,7 +769,7 @@ assert set(PROCS) == set(cat.PROCEDURES)
 
 
 # --------------------------------------------------------------------------------------------- run + mapping
-def run(station, operator, procedures=None, declared=None, say=None, emit=None):
+def run(station, operator, procedures=None, declared=None, say=None, emit=None, level=100):
     say = say or (lambda *a: None)
     emit = emit or (lambda **k: None)
     selected = [p for p in ORDER if procedures is None or p in procedures]
@@ -620,7 +778,9 @@ def run(station, operator, procedures=None, declared=None, say=None, emit=None):
         raise ValueError("unknown procedure(s): %s" % ", ".join(unknown))
     profile = new_profile(station.addr, declared)
     profile["name"] = station.alias()
-    ctx = Ctx(station, operator, profile, say, emit)
+    ctx = A2dpCtx(station, operator, profile, say, emit)
+    operator.control.connect_uuid = "0000110a-0000-1000-8000-00805f9b34fb"      # the DUT connects to our Audio Source: it is the sink
+    ctx.selected, ctx.level = selected, level
     results = {}
     for p in ORDER:
         if p not in selected or station.stopped():

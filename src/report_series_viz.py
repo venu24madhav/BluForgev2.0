@@ -30,22 +30,23 @@ def _rng(agg, key, fmt):
 
 def cards(verdict, agg, runs, n_done, n_req):
     c = []
-    lim = "disconnects and stream-active limits" if verdict["level"] in ("pass", "fail") else "see the result bar"
-    c.append({"kicker": "Runs completed", "metric": "%d of %d" % (n_done, n_req), "level": "pass" if n_done == n_req and n_done else "warn",
-              "support": "Each run is %s. Limits judged: %s." % ("a fresh connect, play and measure cycle", lim)})
+    lim = "disconnects and stream availability" if verdict["level"] in ("pass", "fail") else "see the result bar"
+    c.append({"kicker": "Test runs completed", "metric": "%d of %d" % (n_done, n_req), "level": "pass" if n_done == n_req and n_done else "warn",
+              "support": "Each run comprises connection from a disconnected state, audio streaming and measurement. Assessed criteria: %s." % lim})
     ready = _med(agg, "ready_ms")
-    c.append({"kicker": "Ready to play", "metric": _ms(ready) if ready is not None else "not measured",
-              "support": ("Connect request until the DUT can take audio. Runs: " + _rng(agg, "ready_ms", _ms)) if ready is not None else
-                         "The connection time was not measured in these runs."})
+    c.append({"kicker": "Time to streaming-ready", "metric": _ms(ready) if ready is not None else "not measured",
+              "support": ("From connection request until the DUT accepts audio. Range: " + _rng(agg, "ready_ms", _ms) + ".") if ready is not None else
+                         "Connection time was not measured in these runs."})
     p99 = _med(agg, "delivery_p99_ms")
-    c.append({"kicker": "Slowest 1 % of audio packets", "metric": _ms(p99) if p99 is not None else "not measured",
-              "support": ("Typical packet %s, jitter %s." % (_ms(_med(agg, "delivery_p50_ms")),
+    c.append({"kicker": "Packet delivery time (99th percentile)", "metric": _ms(p99) if p99 is not None else "not measured",
+              "support": ("Median %s; mean jitter %s." % (_ms(_med(agg, "delivery_p50_ms")),
                           ("%.2f ms" % _med(agg, "jitter_ms")) if _med(agg, "jitter_ms") is not None else "n/a")) if p99 is not None else
-                         "The packet delivery time was not measured."})
+                         "Packet delivery time was not measured."})
     act = _med(agg, "active_pct")
     tot = [sum((k["kpis"].get(x) or 0) for k in runs) for x in ("disconnects", "device_suspends", "radio_drops")]
-    c.append({"kicker": "Stream stability", "metric": ("%.1f %% active" % act) if act is not None else "not measured",
-              "support": "%d disconnect(s), %d pause(s) asked for by the DUT, %d radio drop(s) over all runs." % tuple(tot)})
+    c.append({"kicker": "Stream availability", "metric": ("%.1f %% active" % act) if act is not None else "not measured",
+              "support": "%d disconnect(s), %d suspension(s) requested by the DUT, %d flushed packet(s) across all runs." % tuple(tot) if runs else
+                         "No run produced data."})
     return c
 
 
@@ -56,37 +57,38 @@ def findings(verdict, agg, runs, codecs, run_ids, n_done, n_req, fresh):
         return f
     cm, rm = _med(agg, "connect_ms"), _med(agg, "ready_ms")
     if rm is not None:
-        txt = "The DUT was ready to play after %s (median of %d runs; runs %s)." % (_ms(rm), len(runs), _rng(agg, "ready_ms", _ms))
+        txt = "Median time to streaming-ready: %s across %d run(s) (range %s)." % (_ms(rm), len(runs), _rng(agg, "ready_ms", _ms))
         slow = [(i, _v(k, "ready_ms")) for i, k in zip(run_ids, runs) if _v(k, "ready_ms") is not None]
         if len(slow) > 2:
             worst = max(slow, key=lambda x: x[1])
             if worst[1] > 3 * rm:
-                txt += " Run %s was much slower (%s); the median is the typical figure." % (worst[0], _ms(worst[1]))
-        txt += " Every run started from a disconnected DUT." if fresh else " Not every run started from a disconnected DUT."
+                txt += " Run %s was considerably slower (%s); the median represents typical behaviour." % (worst[0], _ms(worst[1]))
+        txt += " Each run started from a disconnected state." if fresh else " Not every run started from a disconnected state."
         f.append(("Connection:", txt))
     sa, fa = _med(agg, "start_answer_ms"), _med(agg, "first_audio_ms")
     if sa is not None or fa is not None:
-        f.append(("Stream start:", "The DUT answered the start request in %s and the first audio was accepted %s after it." % (_ms(sa), _ms(fa))))
+        f.append(("Stream start:", "The DUT responded to the AVDTP START request in %s; the first audio packet was acknowledged %s after the request." % (_ms(sa), _ms(fa))))
     p50, p99, jit = _med(agg, "delivery_p50_ms"), _med(agg, "delivery_p99_ms"), _med(agg, "jitter_ms")
     if p50 is not None:
-        f.append(("Audio delivery:", "A typical audio packet crossed the link in %s; the slowest 1 %% took %s; jitter was %s. This is the time to reach the "
-                  "DUT's radio, not the delay a listener hears." % (_ms(p50), _ms(p99), ("%.2f ms" % jit) if jit is not None else "n/a")))
+        f.append(("Audio delivery:", "Median packet delivery time %s, 99th percentile %s, mean jitter %s. Values refer to delivery to the DUT's radio "
+                  "and exclude the DUT's internal audio latency." % (_ms(p50), _ms(p99), ("%.2f ms" % jit) if jit is not None else "n/a")))
     dp, dk = _med(agg, "delivered_pct"), _med(agg, "delivered_kbps")
     if dp is not None:
-        f.append(("Throughput:", "The DUT's link took %.1f %% of the audio rate the %s setting sends (about 100 to 104 %% is healthy)." % (dp, ", ".join(codecs))))
+        f.append(("Throughput:", "Audio data acknowledged by the DUT's link: %.1f %% of the maximum rate of the negotiated %s configuration "
+                  "(a fully sustained stream measures 100 to 104 %%)." % (dp, ", ".join(codecs))))
     elif dk is not None:
-        f.append(("Throughput:", "The DUT's link accepted %.1f kbit/s. It could not be compared with the codec's rate (%s: the rate of this codec setting is "
-                  "not known to BluForge), so no percentage is given." % (dk, ", ".join(codecs))))
+        f.append(("Throughput:", "Audio data acknowledged by the DUT's link: %.1f kbit/s. No percentage is given because the nominal rate of "
+                  "this codec configuration (%s) is not decoded by BluForge." % (dk, ", ".join(codecs))))
     wk = _med(agg, "worst_interval_pct")
     if wk is not None:
-        f.append(("Weakest moment:", "In the weakest second the DUT's link took %.1f %% of the normal rate of the run." % wk))
+        f.append(("Minimum throughput:", "The lowest one-second interval reached %.1f %% of the run's typical rate." % wk))
     tot = [sum((k["kpis"].get(x) or 0) for k in runs) for x in ("disconnects", "device_suspends", "radio_drops")]
-    f.append(("Stability:", "%d disconnect(s), %d pause(s) asked for by the DUT and %d radio drop(s) across %d run(s); the stream was active %s of the time." % (
+    f.append(("Stability:", "%d disconnect(s), %d suspension(s) requested by the DUT and %d flushed packet(s) across %d run(s); the stream was active %s of the time." % (
         tot[0], tot[1], tot[2], len(runs), ("%.1f %%" % _med(agg, "active_pct")) if _med(agg, "active_pct") is not None else "n/a")
-        + (" A run in which the DUT disconnected stops there, so its active time covers only the part before the disconnection."
+        + (" A run ends at a disconnection; its active time covers only the period before the disconnection."
            if tot[0] else "")))
     if n_done < n_req:
-        f.append(("Incomplete:", "only %d of %d runs finished." % (n_done, n_req)))
+        f.append(("Incomplete:", "only %d of %d test runs completed." % (n_done, n_req)))
     return f
 
 
@@ -103,13 +105,12 @@ def connect_split(k, ph):
     return ans, sec, max(0.0, ready - ans - sec)
 
 
-CONNECT_DESC = ("How long the DUT took to be ready to play, split into its three phases, from the Bluetooth controller's own events "
-                "(kernel time stamps). 1) Paging: BluForge's radio sends a connection request (Bluetooth 'page', HCI Create Connection) "
-                "and waits until the link is up (HCI Connection Complete). The DUT only listens for connection requests in short "
-                "page-scan windows, once per page-scan interval: up to 1.28 s in page-scan repetition mode R1, up to 2.56 s in R2. "
-                "The DUT chooses this interval, so this phase varies from run to run and is set by the DUT, not by BluForge. "
-                "2) Security: link-key authentication and encryption (to HCI Encryption Change). 3) Profile set-up and the rest: "
-                "the A2DP stream is configured (AVDTP) and the host's sound system gets ready. Shorter is better.")
+CONNECT_DESC = ("Time to streaming-ready, divided into three phases using the controller's HCI events (kernel timestamps). "
+                "1) Paging: from HCI Create Connection until HCI Connection Complete. The DUT listens for connection requests only "
+                "during its page-scan windows, once per page-scan interval (up to 1.28 s in page-scan repetition mode R1, up to 2.56 s "
+                "in R2); this phase is therefore governed by the DUT and varies between runs. 2) Security: link-key authentication "
+                "and encryption, until HCI Encryption Change. 3) Profile set-up: AVDTP stream configuration and audio pipeline "
+                "preparation. Lower values are better.")
 
 
 def sections(agg, runs, run_ids, samples_by_run, codecs, phases_by_run=None):
@@ -118,37 +119,37 @@ def sections(agg, runs, run_ids, samples_by_run, codecs, phases_by_run=None):
     splits = [connect_split(k, phases_by_run.get(i)) for i, k in zip(run_ids, runs)]
     if any(splits):
         groups, notes = [], []
-        names = ("Paging (DUT answers the connection request)", "Security", "Profile set-up and the rest", "Ready to play (total)")
+        names = ("Paging", "Security", "Profile set-up", "Total")
         cols = (NAVY, AMBER, LIGHT, GREEN)
         for i, k, sp in zip(run_ids, runs, splits):
             ph = phases_by_run.get(i) or {}
             vals = list(sp) + [_v(k, "ready_ms")] if sp else [None, None, None, _v(k, "ready_ms")]
             groups.append({"label": "Run %s" % i, "bars": [{"name": n, "color": c, "value": v} for n, c, v in zip(names, cols, vals)]})
             if not sp and _v(k, "connect_ms") is None:
-                notes.append("Run %s: the DUT connected to BluForge by itself (it paged BluForge), so BluForge sent no connection request and only the total is shown." % i)
+                notes.append("Run %s: the DUT initiated the connection (it paged BluForge); no connection request was sent and only the total is shown." % i)
             elif not sp:
-                notes.append("Run %s: the split was not recorded." % i)
+                notes.append("Run %s: the phase breakdown was not recorded." % i)
             if ph.get("failed_pages"):
-                notes.append("Run %s: %d connection request(s) ended in a page timeout before the DUT answered one; their waiting time is included in the paging time." % (i, ph["failed_pages"]))
-        conn_blocks = [{"type": "bars", "spec": {"title": "Time to be ready to play, by run", "unit": "ms", "decimals": 0,
+                notes.append("Run %s: %d connection request(s) ended in a page timeout before the DUT responded; this time is included in the paging phase." % (i, ph["failed_pages"]))
+        conn_blocks = [{"type": "bars", "spec": {"title": "Time to streaming-ready, by run", "unit": "ms", "decimals": 0,
                                                  "desc": CONNECT_DESC, "groups": groups}}]
         if notes:
             conn_blocks.append({"type": "bullets", "items": notes})
     else:
         conn_blocks = [{"type": "bars", "spec": {
-            "title": "Time to be ready to play, by run", "unit": "ms", "decimals": 0,
-            "desc": "From BluForge's connect request until the DUT is connected for audio (connection) and ready to play (connection plus "
-                    "the music set-up). This test did not record the split into its parts (made with an older BluForge). Shorter is better.",
-            "groups": _groups(run_ids, runs, [("Connection time", "connect_ms", NAVY), ("Ready to play", "ready_ms", LIGHT)])}}]
+            "title": "Time to streaming-ready, by run", "unit": "ms", "decimals": 0,
+            "desc": "From the BluForge connection request until the DUT is connected for audio (connection time) and ready to receive "
+                    "audio (time to streaming-ready). The phase breakdown was not recorded (earlier BluForge version). Lower values are better.",
+            "groups": _groups(run_ids, runs, [("Connection time", "connect_ms", NAVY), ("Time to streaming-ready", "ready_ms", LIGHT)])}}]
     out.append({"title": "Connection and stream start", "blocks": conn_blocks + [
         {"type": "bars", "spec": {
             "title": "Stream start by run", "unit": "ms", "decimals": 1,
-            "desc": "From BluForge's START request until the DUT answers, and until its link has accepted the first audio packet. Lower is better.",
-            "groups": _groups(run_ids, runs, [("DUT answers START", "start_answer_ms", NAVY), ("First audio accepted", "first_audio_ms", LIGHT)])}}]})
+            "desc": "From the AVDTP START request until the DUT responds, and until its link acknowledges the first audio packet. Lower values are better.",
+            "groups": _groups(run_ids, runs, [("DUT response to START", "start_answer_ms", NAVY), ("First audio acknowledged", "first_audio_ms", LIGHT)])}}]})
     deliv = [{"type": "bars", "spec": {
         "title": "Audio packet delivery time by run", "unit": "ms", "decimals": 1,
-        "desc": "How long an audio packet took from BluForge's radio to the DUT's link accepting it. The slowest 1 % shows a weak receiver or interference first; jitter is the mean change from one packet to the next. Lower is better.",
-        "groups": _groups(run_ids, runs, [("Typical packet", "delivery_p50_ms", NAVY), ("Slowest 1 %", "delivery_p99_ms", AMBER), ("Jitter", "jitter_ms", LIGHT)])}}]
+        "desc": "Time from an audio packet leaving the BluForge controller until the DUT's link acknowledged it. The 99th percentile reflects weak reception and interference first; jitter is the mean variation between consecutive packets. Lower values are better.",
+        "groups": _groups(run_ids, runs, [("Median", "delivery_p50_ms", NAVY), ("99th percentile", "delivery_p99_ms", AMBER), ("Jitter", "jitter_ms", LIGHT)])}}]
     series = []
     for n, (i, k) in enumerate(zip(run_ids, runs)):
         pts = [(s["t"], s["delay_avg_ms"]) for s in samples_by_run.get(i, []) if isinstance(s.get("t"), (int, float))
@@ -157,26 +158,27 @@ def sections(agg, runs, run_ids, samples_by_run, codecs, phases_by_run=None):
             series.append({"name": "Run %s" % i, "color": RUN_COLORS[n % len(RUN_COLORS)], "points": pts})
     if series:
         deliv.append({"type": "chart", "height": 150, "spec": {
-            "title": "Average packet delivery time during the run", "y_label": "ms per one-second interval (host-observed, not audio delay)",
-            "x_label": "seconds since the run started", "series": series, "y_min": 0}})
+            "title": "Mean packet delivery time over the run", "y_label": "ms per one-second interval (link delivery, not acoustic latency)",
+            "x_label": "time since start of run (s)", "series": series, "y_min": 0}})
     out.append({"title": "Audio delivery", "blocks": deliv})
     have_pct = any(_v(k, "delivered_pct") is not None for k in runs)
     thr = []
     if have_pct:
         thr.append({"type": "bars", "spec": {
-            "title": "Audio delivered vs the codec's rate", "unit": "%", "decimals": 1, "limit": {"value": 100.0, "label": "100 % = the codec's rate"},
-            "desc": "The audio the DUT's link accepted, as a share of the rate the agreed codec setting sends. A healthy link shows about 100 to 104 % "
-                    "(the count includes about 3 % packet headers). Clearly lower: the link did not keep up or the stream was paused. Higher is better.",
-            "groups": _groups(run_ids, runs, [("Delivered vs codec rate", "delivered_pct", NAVY)])}})
+            "title": "Sustained data rate vs negotiated codec rate", "unit": "%", "decimals": 1, "limit": {"value": 100.0, "label": "100 % = maximum codec rate"},
+            "desc": "Audio data acknowledged by the DUT's link as a percentage of the maximum rate of the negotiated codec configuration. A fully "
+                    "sustained stream measures 100 to 104 % (including approximately 3 % packet headers). Lower values indicate that the source "
+                    "reduced its encoding rate or that the stream stalled. Higher values are better.",
+            "groups": _groups(run_ids, runs, [("Sustained rate", "delivered_pct", NAVY)])}})
     else:
         thr.append({"type": "bars", "spec": {
-            "title": "Audio data delivered by run", "unit": "kbit/s", "decimals": 1,
-            "desc": "The audio the DUT's link accepted per second. It is not the radio's capacity. No percentage of the codec's rate is shown because the rate of "
-                    "this codec setting (%s) is not known to BluForge; only SBC settings are decoded." % ", ".join(codecs),
-            "groups": _groups(run_ids, runs, [("Delivered", "delivered_kbps", NAVY)])}})
+            "title": "Audio data rate by run", "unit": "kbit/s", "decimals": 1,
+            "desc": "Audio data acknowledged by the DUT's link per second; this is not the capacity of the radio link. No percentage of the codec "
+                    "rate is shown because the nominal rate of this codec configuration (%s) is not decoded; only SBC configurations are." % ", ".join(codecs),
+            "groups": _groups(run_ids, runs, [("Data rate", "delivered_kbps", NAVY)])}})
     thr.append({"type": "bars", "spec": {
-        "title": "Weakest interval by run", "unit": "%", "decimals": 1, "limit": {"value": 100.0, "label": "100 % = the run's normal rate"},
-        "desc": "The lowest one-second rate as a share of the run's normal rate. A short stall that an average hides appears here. Higher is better.",
-        "groups": _groups(run_ids, runs, [("Weakest interval", "worst_interval_pct", LIGHT)])}})
+        "title": "Minimum one-second throughput by run", "unit": "%", "decimals": 1, "limit": {"value": 100.0, "label": "100 % = typical rate of the run"},
+        "desc": "Lowest one-second throughput as a percentage of the run's typical rate. Short stalls that an average conceals appear here. Higher values are better.",
+        "groups": _groups(run_ids, runs, [("Minimum interval", "worst_interval_pct", LIGHT)])}})
     out.append({"title": "Throughput", "blocks": thr})
     return out

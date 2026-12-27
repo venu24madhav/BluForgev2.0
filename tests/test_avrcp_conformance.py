@@ -40,7 +40,38 @@ class FakeDut:
     pt_delay = 0.010
     volume_echo = None               # None: echo the requested volume
     first_notify = "INTERIM"
+    rejects = {0x10: 1, 0x31: 1, 0xFF: 0, 0x50: 2}     # error code for an invalid command, by PDU; None: accepts it
+    top_bit = 0                      # top bit of the answer to a volume with the reserved bit set
+    own_channel = True               # accepts BluForge's own control channel
+    company = bytes.fromhex("001958")
     buttons = [0x44, 0x4B]           # PLAY, FORWARD pressed when the operator is asked
+
+
+class FakeLink:
+    """BluForge's own control channel (avctp_raw.AvctpLink) to the simulated DUT."""
+    def __init__(self, st):
+        self.st, self.sent = st, []
+
+    def request(self, ctype, subunit, opcode, operands, timeout=2.0):
+        d, st = self.st.dut, self.st
+        self.sent.append((opcode, operands))
+        st.t += 0.02
+        if opcode in (tr.AVC_OP_UNIT_INFO, tr.AVC_OP_SUBUNIT_INFO):
+            return tr.decode_avrcp(avc(1, True, "STABLE", opcode, bytes([7, 0x48, 0, 0x19, 0x58]), subunit))
+        pdu, params = operands[3], operands[7:]
+        bad = (pdu == 0x10 and params[0] not in (2, 3)) or (pdu == 0x31 and params[0] == 0xFF) or pdu == 0xFF or (pdu == 0x50 and not params)
+        if bad and d.rejects[pdu] is not None:
+            return tr.decode_avrcp(vendor(1, True, "REJECTED", pdu, bytes([d.rejects[pdu]])))
+        if pdu == 0x10:
+            return tr.decode_avrcp(vendor(1, True, "STABLE", pdu, bytes([params[0], 1]) + d.company))
+        if pdu == 0x31:
+            return tr.decode_avrcp(vendor(1, True, "INTERIM", pdu, bytes([0x0D, st.vol])))
+        if pdu == 0x50 and params:
+            return tr.decode_avrcp(vendor(1, True, "ACCEPTED", pdu, bytes([params[0] & 0x7F | d.top_bit])))
+        return tr.decode_avrcp(vendor(1, True, "ACCEPTED", pdu, b"\0"))
+
+    def close(self):
+        pass
 
 
 class FakeStation:
@@ -162,6 +193,12 @@ class FakeStation:
             self._add(ev_disconn(self.h, 0x16))
             self.link = self.avrcp = False
 
+    def avctp_open(self, timeout=10):
+        if self.avrcp or not self.dut.own_channel:
+            raise cr.StationError("refused")
+        self.raw = FakeLink(self)
+        return self.raw
+
     def passthrough(self, key):
         op = av.OP_IDS[key]
         for flag in (0x00, 0x80):
@@ -282,7 +319,7 @@ class Run(unittest.TestCase):
         self.assertEqual(tc(res, "AVRCP/TG/PTT/BV-01-C")["verdict"], cr.NA)    # target claims cat 2 only
         self.assertEqual(tc(res, "AVRCP/TG/VLH/BV-02-C")["verdict"], cr.PASS)
         self.assertEqual(tc(res, "AVRCP/TG/VLH/BV-04-C")["verdict"], cr.PASS)
-        self.assertEqual(tc(res, "AVRCP/TG/ICC/BV-01-C")["verdict"], cr.NOT_RUN)
+        self.assertEqual(tc(res, "AVRCP/TG/ICC/BV-01-C")["verdict"], cr.PASS)
         self.assertEqual(res["profile"]["events_supported"], ["VOLUME_CHANGED"])
 
     def test_dut_opening_avctp_first_is_redone_by_tester(self):
@@ -319,19 +356,110 @@ class Run(unittest.TestCase):
         _st, res = run(d)
         self.assertEqual(res["procedures"]["register_notification"]["verdict"], cr.FAIL)
 
-    def test_buttons_with_operator(self):
+    def guided(self, st, press=None, choice="no such button", procedures=("buttons_ct",), emitted=None):
+        """An operator who starts, then presses what the screen asks for (label -> AV/C op id) or picks `choice`."""
+        press = {"Play / Pause": 0x44, "Next track": 0x4B} if press is None else press
+        asked = []
+
+        def ask(prompt):
+            asked.append(prompt["title"])
+            if "start" in prompt["choices"]:
+                return "start"
+            if prompt["title"] in press:
+                self.assertFalse(prompt["detect"]())           # nothing pressed yet
+                ops = press[prompt["title"]]
+                for op in ops if isinstance(ops, list) else [ops]:
+                    st.dut.buttons = [op]
+                    st.press_buttons()
+                    if prompt["detect"]():
+                        return cr.Operator.DETECTED
+            return choice
+        op = cr.Operator(ask, emit=lambda **k: emitted.append(k) if emitted is not None else None)
+        return av.run(st, op, list(procedures)), asked
+
+    def test_wrong_button_is_named_and_the_step_goes_on(self):
+        st, ev = FakeStation(), []
+        st.connect_device()
+        res, _asked = self.guided(st, press={"Play / Pause": [0x4B, 0x46]}, emitted=ev)
+        self.assertEqual([e["text"] for e in ev if e["m"] == "prompt_note"], ["Received: Next track. Please press Play / Pause."])
+        self.assertEqual(res["procedures"]["buttons_ct"]["verdict"], cr.PASS)
+
+    def test_no_buttons_at_all_is_not_applicable(self):
+        st = FakeStation()
+        st.connect_device()
+        res, _asked = self.guided(st, press={})
+        self.assertEqual(res["procedures"]["buttons_ct"]["verdict"], cr.NA)
+
+    def release(self, act):
+        st, seen = FakeStation(), []
+        st.connect_device()
+
+        def ask(prompt):
+            if "start" in prompt["choices"]:
+                return "start"
+            st.disconnect_avrcp()                             # this unit restarts the connection by itself
+            seen.append(prompt["detect"]())
+            st._open_avctp("tester")
+            act(st)
+            return cr.Operator.DETECTED if prompt["detect"]() else None
+        res = av.run(st, cr.Operator(ask), ["dut_initiated_release"])
+        self.assertEqual(seen, [False])                       # not taken for the operator's action
+        return res["procedures"]["dut_initiated_release"]
+
+    def test_release_by_the_dut_is_told_from_our_own(self):
+        self.assertEqual(self.release(lambda st: st._close_avctp("dut"))["verdict"], cr.PASS)
+        self.assertEqual(self.release(lambda st: st._add(ev_disconn(st.h, 0x13)))["verdict"], cr.PASS)
+        self.assertEqual(self.release(lambda st: None)["verdict"], cr.INCONC)
+
+    def test_same_volume_after_up_and_down_is_noted(self):
         st = FakeStation()
         st.connect_device()
 
         def ask(prompt):
-            if "media button" in prompt["text"]:
-                st.press_buttons()
-                return "done"
-            return "cannot"
+            if "start" in prompt["choices"]:
+                return "start"
+            if prompt["title"].startswith("Volume"):
+                st._send("dut", vendor(st.notify_label, True, "CHANGED", 0x31, bytes([0x0D, 16])))
+                return cr.Operator.DETECTED if prompt["detect"]() else None
+            return "no such button"
         res = av.run(st, cr.Operator(ask), ["buttons_ct"])
+        self.assertTrue(any("same volume after" in n for n in res["procedures"]["buttons_ct"]["notes"]))
+
+    def test_absent_operator_is_asked_only_once(self):
+        st, asked = FakeStation(), []
+        st.connect_device()
+        res = av.run(st, cr.Operator(lambda p: asked.append(p["title"])), None)
+        self.assertEqual(len(asked), 1, asked)
+        for k in ("buttons_ct", "dut_initiated_connect", "dut_initiated_release"):
+            self.assertEqual(res["procedures"][k]["verdict"], cr.NOT_RUN)
+
+    def test_buttons_with_operator(self):
+        st = FakeStation()
+        st.connect_device()
+
+        res, asked = self.guided(st)
+        self.assertEqual(asked, ["5 short steps at the device", "Play / Pause", "Next track", "Previous track", "Volume up", "Volume down"])
+        rep = conf_report.build(res, {"addr": DUT, "hci": 1, "started": "2026-12-22T08:00:00+00:00", "stamp": "x"}, "avrcp")
+        import report_avrcp_conf as rac
+        m = rac.build(rep)
+        buttons = dict(m["findings"])["Buttons:"]
+        self.assertIn("Play / Pause: received (Play)", buttons)
+        self.assertIn("Volume up: not on device", buttons)
+        card = next(c for c in m["cards"] if c["kicker"] == "Buttons received")
+        got = [g for g in res["procedures"]["buttons_ct"]["evidence"]["guided"] if g["result"] == "received"]
+        self.assertEqual(card["metric"], "%d of 5" % len(got))
+        self.assertIn("Volume up (not on device)", card["support"])
         self.assertEqual(res["procedures"]["buttons_ct"]["verdict"], cr.PASS, res["procedures"]["buttons_ct"])
         self.assertEqual(tc(res, "AVRCP/CT/PTH/BV-01-C")["verdict"], cr.PASS)
         self.assertEqual(tc(res, "AVRCP/CT/PTT/BV-01-C")["verdict"], cr.PASS)
+
+    def test_an_unreachable_dut_is_never_called_not_applicable(self):
+        st = FakeStation(FakeDut())
+        st.sdp_raw = lambda: (False, "the DUT did not answer the connection request")
+        res = av.run(st, cr.Operator(None))
+        self.assertEqual(res["procedures"]["sdp_records"]["verdict"], cr.ERROR)
+        self.assertEqual({p["verdict"] for k, p in res["procedures"].items() if k != "sdp_records"}, {cr.NOT_RUN})
+        self.assertFalse([r["id"] for r in res["testcases"] if r["verdict"] == cr.NA])
 
     def test_no_avrcp_record_is_not_applicable(self):
         d = FakeDut()
@@ -348,22 +476,63 @@ class Run(unittest.TestCase):
             folder, summary = conf_report.save(rep, d)
             self.assertTrue(folder.endswith("_avrcp"))
             self.assertEqual(summary["test"], "avrcp-conformance")
+            self.assertEqual(sum(summary["covered_verdicts"].values()),
+                             sum(e["coverage"] != "none" for e in av.CATALOG.values()))
             with open(os.path.join(folder, "report.html"), encoding="utf-8") as f:
                 page = f.read()
-            self.assertIn("AVRCP profile validation report", page)
+            self.assertIn("AVRCP Remote Control Validation Report", page)
             self.assertIn("TG/PTT/BV-02-C", page)
-            for s in ("Candela", "In plain words", "(limit 100 ms)", "How to read this report",
+            for s in ("Candela", "Key observations", "Key Findings", "(limit 100 ms)", "How to read this report",
                       "not a Bluetooth SIG qualification", "section 6.2"):
                 self.assertIn(s, page)
-            self.assertIn("Century Gothic", page)
             with open(os.path.join(folder, "report.pdf"), "rb") as f:
                 pdf = f.read()
             self.assertTrue(pdf.startswith(b"%PDF-"))
-            self.assertIn(b"/BaseFont /CenturyGothic", pdf)
             with open(os.path.join(folder, "report.json"), encoding="utf-8") as f:
                 json.load(f)
             self.assertTrue(os.path.isfile(os.path.join(d, "classic", "20261214-120000_avrcpconf_%s.json"
                                                         % DUT.replace(":", ""))))
+
+
+class OwnCommands(unittest.TestCase):
+    TCS = ("TG/ICC/BV-01-C", "TG/ICC/BV-02-C", "TG/CFG/BV-02-C", "TG/CFG/BI-01-C", "TG/NFY/BI-01-C", "TG/VLH/BI-01-C", "TG/VLH/BI-02-C")
+
+    def go(self, **kw):
+        d = FakeDut()
+        for k, v in kw.items():
+            setattr(d, k, v)
+        return run(d, procedures=["protocol_commands"])
+
+    def test_good_speaker(self):
+        st, res = self.go()
+        self.assertEqual(res["procedures"]["protocol_commands"]["verdict"], cr.PASS, res["procedures"]["protocol_commands"])
+        for t in self.TCS:
+            self.assertEqual(tc(res, "AVRCP/" + t)["verdict"], cr.PASS, t)
+        self.assertEqual(tc(res, "AVRCP/TG/INV/BI-01-C")["verdict"], cr.NA)          # only for a category 1 Target
+        self.assertTrue(st.avrcp)                                                    # the usual connection is back
+
+    def test_never_asks_for_a_louder_volume(self):
+        st, _res = self.go()
+        for op, operands in st.raw.sent:
+            if op == tr.AVC_OP_VENDOR and operands[3] == 0x50 and operands[7:]:
+                self.assertEqual(operands[7] & 0x7F, st.vol)
+
+    def test_faults_are_named(self):
+        ok = dict(FakeDut.rejects)
+        for kw, t in (({"rejects": {**ok, 0x10: 0}}, "TG/CFG/BI-01-C"), ({"rejects": {**ok, 0x31: None}}, "TG/NFY/BI-01-C"),
+                      ({"rejects": {**ok, 0x50: None}}, "TG/VLH/BI-01-C"), ({"top_bit": 0x80}, "TG/VLH/BI-02-C"),
+                      ({"company": bytes.fromhex("001122")}, "TG/CFG/BV-02-C")):
+            _st, res = self.go(**kw)
+            self.assertEqual([x for x in self.TCS if tc(res, "AVRCP/" + x)["verdict"] == cr.FAIL], [t], kw)
+
+    def test_another_error_for_a_missing_volume_is_only_noted(self):
+        _st, res = self.go(rejects={**FakeDut.rejects, 0x50: 1})
+        self.assertEqual(res["procedures"]["protocol_commands"]["verdict"], cr.PASS)
+        self.assertIn("only warns", " ".join(res["procedures"]["protocol_commands"]["notes"]))
+
+    def test_channel_refused_is_not_a_failure(self):
+        _st, res = self.go(own_channel=False)
+        self.assertEqual(res["procedures"]["protocol_commands"]["verdict"], cr.INCONC)
 
 
 class CustomerReport(unittest.TestCase):
@@ -376,8 +545,14 @@ class CustomerReport(unittest.TestCase):
         m = rac.build(rep)
         self.assertEqual(m["verdict"]["level"], "fail")
         self.assertIn("TRCP", m["verdict"]["detail"])
-        self.assertNotIn("cards", m)
-        rows = [r for r in m["sections"][0]["blocks"][0]["rows"] if isinstance(r, list) and r[1].get("status") == "fail"]
+        self.assertEqual([c["kicker"] for c in m["cards"]], ["Functions passed", "Slowest key response", "Buttons received", "SIG test cases passed"])
+        self.assertEqual([c["level"] for c in m["cards"][:2]], ["fail", "fail"])
+        sec = {s["title"]: s["blocks"] for s in m["sections"]}
+        keys = next(b["spec"] for b in sec["Response times"] if b["spec"]["limit"]["value"] == 100.0)
+        self.assertTrue(all(x["value"] > 100 for g in keys["groups"] for x in g["bars"]), keys)
+        self.assertEqual(m["plain"]["checks"][0][0], "fail")                          # a failure is the first observation
+        self.assertEqual(len(sec["Functions"][0]["rows"]), len(rep["procedures"]))   # one row per function
+        rows = [r for r in sec["Detailed checks"][0]["rows"] if isinstance(r, list) and r[2].get("status") == "fail"]
         self.assertTrue(rows and all(r[3]["text"] == "AVRCP v1.6.3 section 6.2" and "TG/PTT/BV-02-C" in r[4]["text"] for r in rows), rows)
 
     def test_spec_split(self):
