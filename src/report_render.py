@@ -92,7 +92,7 @@ def _svg_chart(spec, height=150):
         out.append('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#e1e4e8"/>' % (pl, py(t), pl + pw, py(t)))
         out.append('<text x="%.1f" y="%.1f" font-size="10" fill="#57606a" text-anchor="end">%s</text>' % (pl - 5, py(t) + 3.5, _e(pdf_writer.fmt_tick(t))))
     xticks, _a, _b = pdf_writer.nice_ticks(x_lo, x_hi, 6)
-    for t in xticks:
+    for t in [t for t in xticks if not spec.get("x_whole") or t == int(t)]:
         if x_lo - 1e-9 <= t <= x_hi + 1e-9:
             out.append('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#8c959f"/>' % (px(t), pb, px(t), pb + 4))
             out.append('<text x="%.1f" y="%.1f" font-size="10" fill="#57606a" text-anchor="middle">%s</text>' % (px(t), pb + 16, _e(pdf_writer.fmt_tick(t))))

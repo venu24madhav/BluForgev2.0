@@ -391,7 +391,7 @@ class Trust(unittest.TestCase):
 class Robustness(unittest.TestCase):
     def test_not_a_result_is_a_clean_error(self):
         for raw, msg in ((b"not json", "not valid JSON"), (b"[1, 2]", "not a BluForge result"), (b'{"summary": 3}', "not a BluForge result"),
-                         (json.dumps({"summary": {"test": "cycle"}}).encode(), "no report for 'cycle'")):
+                         (json.dumps({"summary": {"test": "cycles"}}).encode(), "no report for 'cycles'")):
             with self.assertRaises(report_a2dp.ReportError) as cm:
                 bluforge_report.make(raw)
             self.assertIn(msg, str(cm.exception))
@@ -512,7 +512,7 @@ class ReportRoute(unittest.TestCase):
             with open(os.path.join(cls.tmp, "%s.%s" % (cls.NAME, ext)), "wb") as f:
                 f.write(data)
         with open(os.path.join(cls.tmp, "20261125-170000_cycle_AABBCCDDEEFF.json"), "w") as f:
-            json.dump({"summary": {"test": "cycle", "pass": True}}, f)
+            json.dump({"summary": {"test": "probe", "pass": True}}, f)
         with open(os.path.join(cls.tmp, "20261125-170100_load_AABBCCDDEEFF.json"), "w") as f:
             f.write("{ broken")
         cls.patch = mock.patch.object(server, "RESULTS_DIR", cls.tmp)
@@ -566,7 +566,7 @@ class ReportRoute(unittest.TestCase):
     def test_results_without_a_report_or_broken_files_are_refused_cleanly(self):
         st, _h, body = self.get("20261125-170000_cycle_AABBCCDDEEFF.pdf")
         self.assertEqual(st, 422)
-        self.assertIn("no report for 'cycle'", json.loads(body)["error"])
+        self.assertIn("no report for 'probe'", json.loads(body)["error"])
         self.assertEqual(self.get("20261125-170100_load_AABBCCDDEEFF.html")[0], 422)
 
     def test_a_resources_result_is_fetched_through_the_cluster_and_the_report_is_built_here(self):

@@ -1,5 +1,6 @@
 /* Conformance panels on the Classic tab: A2DP Sink / AVDTP (prefix "cf", job c_conformance) and AVRCP profile
-   validation (prefix "av", job c_avrcp_conformance) and HFP profile validation (prefix "hf", job c_hfp_conformance). Vanilla JS, no libraries. One panel: starts its job, shows each
+   validation (prefix "av", job c_avrcp_conformance). The HFP validation (job c_hfp_conformance) has no panel: it is started from step 3
+   (quick.js) and only its guided steps are drawn here. Vanilla JS, no libraries. One panel: starts its job, shows each
    procedure's verdict as it finishes, puts operator prompts on screen and sends the answers back
    (/api/conformance/answer), and links the HTML report when the run ends.
    Live data arrives through app.js's SSE stream (window.BF.hooks). All text from the server is set with
@@ -159,7 +160,6 @@
       lab.appendChild(el("span", "cf-tag " + p.automation, p.automation === "assisted" ? "operator" : "auto"));
       box.appendChild(lab);
     });
-    renderCatalog();
     applyScope();
   }
 
@@ -186,29 +186,6 @@
     $("cf_operator").value = sc.operator;
   }
 
-  function renderCatalog() {
-    const s = catalog.summary;
-    const imp = (catalog.imported || []).map(function (d) { return (d.revision || d.file) + " " + (d.date || ""); }).join(", ");
-    $("cf_cat_note").textContent = "Catalogue " + catalog.version + ": " + s.total + " " + cfg.what + " SIG test cases (" + s.source + "): " + s.coverage.full +
-      " fully and " + s.coverage.partial + " partly run by a BluForge procedure, " + s.coverage.none + " not covered. Test-suite titles: " + (imp || "not imported (run conf_ts_import.py with the SIG test-suite PDFs to show official titles and list every test case)") + ". " +
-      catalog.disclaimer;
-    const tb = $("cf_catTable").querySelector("tbody");
-    tb.innerHTML = "";
-    catalog.testcases.forEach(function (t) {
-      const tr = el("tr");
-      const id = el("td", "cf-id", t.id);
-      if (t.ts_title) id.appendChild(el("div", "cf-title", t.ts_title));
-      tr.appendChild(id);
-      tr.appendChild(el("td", null, catalog.groups[t.group] || t.group));
-      tr.appendChild(el("td", null, t.mapping));
-      tr.appendChild(el("td", null, t.coverage));
-      tr.appendChild(el("td", null, t.automation.replace("_", " ")));
-      tr.appendChild(el("td", "wrap", t.procedures.length ? t.procedures.map(function (p) { return catalog.procedures[p].title; }).join("; ") +
-        (t.note ? " (" + t.note + ")" : "") : (t.reason || "-")));
-      tb.appendChild(tr);
-    });
-  }
-
   // ---------------------------------------------------------------- start
   async function start() {
     const h = radio();
@@ -217,10 +194,7 @@
     if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(a)) { alert("Select or enter the DUT's Bluetooth address first."); return; }
     const procs = Array.prototype.map.call($("cf_procs").querySelectorAll("input:checked"), function (c) { return c.value; });
     if (!procs.length) { alert("Select at least one procedure."); return; }
-    const declare = {};
-    $("cf_group").querySelectorAll(".cf-decl").forEach(function (s) { if (s.value) declare[s.dataset.key] = s.value === "yes"; });
-    const params = { addr: a, procedures: procs.length === catalog.order.length ? [] : procs, operator: $("cf_operator").value,
-                     declare: declare, no_trace: !$("cf_trace").checked };
+    const params = { addr: a, procedures: procs.length === catalog.order.length ? [] : procs, operator: $("cf_operator").value };   // the packets are always recorded
     try {
       const r = await req("/api/start", { tool: cfg.tool, dev: h, params: params });
       prepareProgress(procs, r.job_id);
@@ -391,10 +365,36 @@
   });
   }
 
+  // a job without a panel here: only its guided steps are put on screen, also on a page opened or refreshed during the run
+  function guided(tool) {
+    const jobs = {};
+    BF.hooks.push(function (evt, kind) {
+      if (evt.type === "render") {
+        (BF.state().running || []).forEach(function (j) {
+          if (j.kind !== tool) return;
+          jobs[j.id] = true;
+          (j.prompts || []).forEach(function (p) { if (p.title) Guide.show(p, j.id, p.left); });
+        });
+        return;
+      }
+      if (evt.type === "status" && evt.job && evt.job.kind === tool) {
+        if (evt.event === "started") jobs[evt.job.id] = true;
+        if (evt.event === "finished") { delete jobs[evt.job.id]; Guide.closeJob(evt.job.id); }
+        return;
+      }
+      if (evt.type !== "line" || !evt.text || evt.text.charAt(0) !== "{" || !(kind === tool || jobs[evt.job_id])) return;
+      let o;
+      try { o = JSON.parse(evt.text); } catch (e) { return; }
+      if (!o) return;
+      if (o.m === "prompt" && o.title) Guide.show(o, evt.job_id);
+      else if (o.m === "prompt_note") Guide.note(evt.job_id, o.id, o.text);
+      else if (o.m === "prompt_done") Guide.finish(evt.job_id, o.id, o.answer);
+    });
+  }
+
   panel({ prefix: "cf", tool: "c_conformance", test: "conformance", catalogUrl: "/api/conformance/catalog",
           what: "A2DP Sink conformance" });
-  panel({ prefix: "hf", tool: "c_hfp_conformance", test: "hfp-conformance", catalogUrl: "/api/hfp-conformance/catalog",
-          what: "HFP validation" });
+  guided("c_hfp_conformance");
   panel({ prefix: "av", tool: "c_avrcp_conformance", test: "avrcp-conformance", catalogUrl: "/api/avrcp-conformance/catalog",
           what: "AVRCP validation" });
 })();

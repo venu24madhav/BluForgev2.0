@@ -62,7 +62,6 @@ class SeriesReport(unittest.TestCase):
         m = RS.build(_bytes(self.doc))
         self.assertEqual(m["verdict"]["label"], "PASS")
         self.assertIn("packet delivery time, 99th percentile", m["verdict"]["detail"])
-        self.assertIn("FW 1.2.3", m["subtitle"])
 
     def test_every_kpi_has_a_row(self):
         t = _texts(RS.build(_bytes(self.doc)))

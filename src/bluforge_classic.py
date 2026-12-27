@@ -2894,6 +2894,15 @@ def job_cycle(a, bz):
     au = Audio(a.audio_user)
     rec = Recorder("cycle", addr, bz.hci)
     ok_n = 0
+    meter, start = None, radio_identity(bz)
+    try:
+        import acl_meter
+        meter = acl_meter.AclMeter(bz.hci).open()
+        meter.capture = start_run_capture(rec)
+        meter.start()
+    except Exception as e:                                       # the test itself needs no capture; the report then has BluForge's own clock only
+        say("!", "no packet capture for this test (%s)" % e)
+        meter = None
     say("*", "connect/disconnect x%d on hci%d" % (a.count, bz.hci))
     for i in range(1, a.count + 1):
         if STOP.is_set():
@@ -2902,10 +2911,12 @@ def job_cycle(a, bz):
         try:
             if bz.get(dp, IF_DEVICE, "Connected"):
                 t0 = time.time()
+                if rec.samples:
+                    rec.samples[-1]["off_at"] = t0
                 bz.call(dp, IF_DEVICE, "Disconnect", None, 20000)
                 row["disconnect_ms"] = round((time.time() - t0) * 1000)
                 pump(a.gap)
-            t0 = time.time()
+            t0 = row["at"] = time.time()
             do_connect(bz, addr, a.connect_timeout, prefer_bredr=True)      # this test waits for the A2DP transport
             row["connect_ms"] = round((time.time() - t0) * 1000)
             tp = wait_for(lambda: transport_info(bz, addr), a.profile_timeout)
@@ -2920,16 +2931,37 @@ def job_cycle(a, bz):
         except ClassicError as e:
             row["ok"] = False
             row["error"] = str(e)
+        row["until"] = time.time()
         ok_n += 1 if row["ok"] else 0
         rec.sample(**row)
         say("+" if row["ok"] else "x", "cycle %d/%d: %s" % (i, a.count, json.dumps(row)))
         pump(a.gap)
+    capture, facts = None, None
+    if meter is not None:
+        try:
+            meter.close()
+        except Exception:
+            pass
+        capture = end_run_captures()
+    for s in rec.samples:
+        s.setdefault("off_at", None)
+        s.setdefault("at", s["until"])                           # the disconnect before this cycle failed: nothing was asked for
+    if capture and capture.get("packets"):
+        try:
+            import cycle_packets
+            facts = cycle_packets.add_to_cycles(rec.samples, cycle_packets.links(cycle_packets.read_pcap(
+                os.path.join(LOG_DIR, "classic", capture["file"])), addr))
+        except Exception as e:
+            say("!", "the packet capture could not be read back (%s)" % e)
     n = len(rec.samples)
     rate = round(100.0 * ok_n / n, 1) if n else 0.0
-    summary = {"test": "cycle", "addr": addr, "hci": bz.hci, "duration_s": round(time.time() - rec.t0, 1),
+    summary = {"test": "cycle", "addr": addr, "hci": bz.hci, "dut": device_identity(bz, addr), "radio": start,
+               "cycles_requested": a.count, "gap_s": a.gap, "pcap": capture, "link": facts, "duration_s": round(time.time() - rec.t0, 1),
                "cycles": n, "ok": ok_n, "success_pct": rate,
                "connect_ms": stats([s.get("connect_ms") for s in rec.samples if s.get("ok")]),
                "transport_ms": stats([s.get("transport_ms") for s in rec.samples]),
+               "setup_ms": stats([s.get("setup_ms") for s in rec.samples if s.get("ok") and not s.get("by_device")]),
+               "dropped": sum(1 for s in rec.samples if s.get("dropped")) if facts else None,
                "sink_ms": stats([s.get("sink_ms") for s in rec.samples]),
                "errors": [s["error"] for s in rec.samples if s.get("error")][:10]}
     failures = []

@@ -72,7 +72,8 @@
       (Classic traffic, BLE advertising, or BLE scan) at a time; starting a second job on a busy radio is refused until
       the first is stopped. Jobs run as independent processes - stopping or losing one never disturbs another
       radio's job.</p>
-    <div class="lf-tablewrap" style="margin-top:12px">
+    <div class="lf-tablewrap x-area" style="margin-top:12px">
+      <button type="button" class="x-btn hidden" id="history_clear" title="Clear this list from the screen. Saved results and reports are kept." aria-label="Clear the recent job history from the screen">&#10005; Clear</button>
       <div class="cap">Recent job history</div>
       <table class="lf-table" id="historyTable">
         <thead><tr><th>Job</th><th>Radio</th><th>Kind</th><th>Started</th><th>Exit</th></tr></thead>
@@ -272,7 +273,8 @@
         <tbody></tbody>
       </table>
     </div>
-    <div class="lf-tablewrap" style="margin-top:12px">
+    <div class="lf-tablewrap x-area" style="margin-top:12px">
+      <button type="button" class="x-btn hidden" id="snCaps_clear" title="Clear this list from the screen. The capture files are kept on the unit." aria-label="Clear the saved packet captures from the screen">&#10005; Clear</button>
       <div class="cap">Saved packet captures (.pcap, open in Wireshark)</div>
       <table class="lf-table" id="snCapsTable">
         <thead><tr><th>File</th><th>Radio</th><th>Size</th><th>Saved</th><th>Action</th></tr></thead>
@@ -419,6 +421,7 @@
           <label class="q-card"><input type="radio" name="q_test" value="a2dp" checked><b>A2DP</b><span>Music streaming</span></label>
           <label class="q-card"><input type="radio" name="q_test" value="avrcp"><b>AVRCP</b><span>Remote control and volume</span></label>
           <label class="q-card"><input type="radio" name="q_test" value="hfp"><b>HFP</b><span>Phone calls, hands-free</span></label>
+          <label class="q-card"><input type="radio" name="q_test" value="cycle"><b>Connection reliability</b><span>Connect and disconnect repeatedly</span></label>
         </div>
         <div class="lf-row" id="q_a2dp_opts">
           <div class="lf-field"><label>A2DP test</label><select class="lf-input" id="q_a2dp_kind">
@@ -426,11 +429,80 @@
           <div class="lf-field"><label>Test tone loudness</label><select class="lf-input" id="q_level">
             <option value="5">Low (quiet room)</option><option value="100">Normal</option></select></div>
         </div>
+        <div class="lf-row hidden" id="q_cycle_opts">
+          <div class="lf-field"><label>Connections</label><input class="lf-input" id="c_cy_n" value="10" size="5"></div>
+          <div class="lf-field"><label title="The device stays connected this long, and stays disconnected this long before the next connection.">Wait between steps (s)</label><input class="lf-input" id="c_cy_gap" value="3" size="5"></div>
+        </div>
         <div class="lf-row">
           <button class="lf-btn primary q-start" id="q_start">Start test</button>
           <button class="lf-btn danger hidden" id="q_stop">Stop</button>
           <span class="q-state" id="q_hint"></span>
         </div>
+        <fieldset class="lf-group" id="c_extra">
+          <legend>Advanced Settings: A2DP</legend>
+          <p class="note" style="margin:0 0 8px">A2DP stream test with your own music, codec and duration.</p>
+        <div class="lf-row">
+          <div class="lf-field"><label>Duration (s, 0 = until stopped)</label>
+            <input class="lf-input" id="c_a2_dur" value="60" size="6"></div>
+          <div class="lf-field"><label>Audio source</label>
+            <select class="lf-input" id="c_a2_src">
+              <option value="sweep">Sweep 100 Hz-8 kHz</option>
+              <option value="tone">Tone 440 Hz</option>
+              <option value="noise">White noise (worst-case for VBR codecs)</option>
+              <option value="file">Audio file (mp3, mpeg, wav, m4a, flac, ogg...)</option>
+            </select></div>
+          <div class="lf-field hidden" id="c_a2_file_f"><label>Audio file path (on the unit that owns the radio; loops)</label>
+            <input class="lf-input" id="c_a2_file" placeholder="/home/lanforge/music.mp3" size="34"></div>
+          <div class="lf-field"><label>Codec</label>
+            <select class="lf-input" id="c_a2_codec">
+              <option value="">Auto (best common)</option><option value="sbc">SBC</option>
+              <option value="sbc_xq">SBC-XQ</option><option value="aac">AAC</option>
+              <option value="ldac">LDAC</option><option value="aptx">aptX</option>
+              <option value="aptx_hd">aptX HD</option>
+            </select></div>
+          <div class="lf-field"><label title="The test is repeated this many times, each from a disconnected device. The report shows every test and the average.">Runs (1-10)</label>
+            <input class="lf-input" id="c_a2_runs" value="3" size="4"></div>
+          <div class="lf-field"><label title="How loud the test audio is, in % of the normal level. Low values are quiet for the listener; the Bluetooth data rate does not change.">Audio level (%, 100 = normal)</label>
+            <input class="lf-input" id="c_a2_lvl" value="100" size="5"></div>
+          <span class="spacer"></span>
+          <button class="lf-btn primary" id="c_a2_start">Start A2DP test</button>
+        </div>
+        </fieldset>
+    <fieldset class="lf-group hidden" id="av_group">
+      <legend>Advanced Settings: AVRCP</legend>
+      <p class="note" style="margin:0 0 8px">The same checks as the AVRCP test above. Use them to run or repeat a single check.</p>
+      <div class="lf-row">
+        <div class="lf-field"><label>What to test</label>
+          <select class="lf-input" id="av_scope">
+            <option value="auto" selected>Automatic - about 1 minute, nobody needed at the device</option>
+            <option value="full">Full - automatic checks, then guided steps at the device (about 4 minutes)</option>
+            <option value="buttons">Buttons only - guided button presses at the device</option>
+            <option value="custom">Custom - choose the procedures</option>
+          </select></div>
+        <span class="spacer"></span>
+        <button class="lf-btn primary" id="av_start">Start AVRCP validation</button>
+      </div>
+      <p class="note" id="av_scope_note" style="margin:0 0 6px"></p>
+      <div class="lf-row hidden" id="av_custom">
+        <div class="lf-field"><label>Procedures</label>
+          <div class="lf-radio-checks cf-procs" id="av_procs"><span class="note">loading catalogue...</span></div></div>
+        <div class="lf-field"><label>Operator</label>
+          <select class="lf-input" id="av_operator">
+            <option value="gui">I am at the bench (answer prompts here)</option>
+            <option value="none">Unattended (skip assisted procedures)</option>
+          </select></div>
+      </div>
+      <div class="cf-prompt hidden" id="av_prompt">
+        <div class="cf-prompt-text" id="av_prompt_text"></div>
+        <div class="c-btns" id="av_prompt_btns"></div>
+      </div>
+      <div class="lf-tablewrap x-area hidden" id="av_progress_wrap">
+        <button type="button" class="x-btn" id="av_clear" data-clear="av_progress_wrap av_result" title="Clear this from the screen. Saved reports are kept." aria-label="Clear these results from the screen">&#10005; Clear</button>
+        <div class="cap" id="av_progress_cap">Procedures</div>
+        <table class="lf-table" id="av_progress"><thead><tr><th>Procedure</th><th>Type</th><th>Verdict</th><th>Checks</th></tr></thead><tbody></tbody></table>
+      </div>
+      <div class="c-result hidden" id="av_result"></div>
+    </fieldset>
       </fieldset>
 
       <div class="x-area hidden" id="q_run">
@@ -484,65 +556,6 @@
       </details>
     </fieldset>
 
-    <fieldset class="lf-group q-step" id="c_extra">
-      <legend>Advanced</legend>
-      <p class="note" style="margin:0 0 8px">For more than step 3 covers: your own settings and repeated connections. They use the radio and the device chosen in step 1.</p>
-      <fieldset class="lf-group">
-        <legend>A2DP stream test with your own music, codec and limits</legend>
-        <div class="lf-row">
-          <div class="lf-field"><label>Duration (s, 0 = until stopped)</label>
-            <input class="lf-input" id="c_a2_dur" value="60" size="6"></div>
-          <div class="lf-field"><label>Audio source</label>
-            <select class="lf-input" id="c_a2_src">
-              <option value="sweep">Sweep 100 Hz-8 kHz</option>
-              <option value="tone">Tone 440 Hz</option>
-              <option value="noise">White noise (worst-case for VBR codecs)</option>
-              <option value="file">Audio file (mp3, mpeg, wav, m4a, flac, ogg...)</option>
-            </select></div>
-          <div class="lf-field hidden" id="c_a2_file_f"><label>Audio file path (on the unit that owns the radio; loops)</label>
-            <input class="lf-input" id="c_a2_file" placeholder="/home/lanforge/music.mp3" size="34"></div>
-          <div class="lf-field"><label>Codec</label>
-            <select class="lf-input" id="c_a2_codec">
-              <option value="">Auto (best common)</option><option value="sbc">SBC</option>
-              <option value="sbc_xq">SBC-XQ</option><option value="aac">AAC</option>
-              <option value="ldac">LDAC</option><option value="aptx">aptX</option>
-              <option value="aptx_hd">aptX HD</option>
-            </select></div>
-        </div>
-        <div class="lf-row">
-          <div class="lf-field"><label title="The test is repeated this many times, each from a disconnected device, so the report shows how well the results repeat (median and range). 3 at least; 5 to show a firmware change reliably.">Runs (1-10)</label>
-            <input class="lf-input" id="c_a2_runs" value="3" size="4"></div>
-          <div class="lf-field"><label title="Recorded in the report, so before/after reports of a firmware change can be told apart.">Device firmware version</label>
-            <input class="lf-input" id="c_a2_fw" placeholder="e.g. 1.2.3" size="12"></div>
-          <div class="lf-field"><label title="Results taken at different distances cannot be compared.">Distance to the device (m)</label>
-            <input class="lf-input" id="c_a2_dist" placeholder="e.g. 1" size="5"></div>
-          <div class="lf-field"><label>Set-up note (optional)</label>
-            <input class="lf-input" id="c_a2_note" placeholder="e.g. lab bench, line of sight" size="24"></div>
-        </div>
-        <div class="lf-row">
-          <div class="lf-field"><label title="How loud the test audio is, in % of the normal level. Low values are quiet for the listener; the Bluetooth data rate and the KPIs do not change.">Audio level (%, 100 = normal)</label><input class="lf-input" id="c_a2_lvl" value="100" size="5"></div>
-          <div class="lf-field"><label>PASS if active &ge; (%)</label><input class="lf-input" id="c_a2_act" value="95" size="5"></div>
-          <div class="lf-field"><label>max xruns</label><input class="lf-input" id="c_a2_xr" value="5" size="5"></div>
-          <div class="lf-field"><label>max disconnects</label><input class="lf-input" id="c_a2_dc" value="0" size="5"></div>
-          <div class="lf-field"><label>min RSSI offset (dB, blank = off)</label><input class="lf-input" id="c_a2_rssi" size="6"></div>
-          <div class="lf-field"><label title="99th percentile of the time each audio packet needs to cross the link, as seen by this unit. Blank = reported, not judged.">max link delay p99 (ms, blank = off)</label><input class="lf-input" id="c_a2_dly" size="6"></div>
-          <div class="lf-field"><label title="Mean difference in delay between consecutive audio packets. Blank = reported, not judged.">max jitter (ms, blank = off)</label><input class="lf-input" id="c_a2_jit" size="6"></div>
-          <span class="spacer"></span>
-          <button class="lf-btn primary" id="c_a2_start">Start A2DP test</button>
-        </div>
-      </fieldset>
-
-      <fieldset class="lf-group">
-        <legend>Connection reliability</legend>
-        <div class="lf-row">
-          <div class="lf-field"><label>Cycles</label><input class="lf-input" id="c_cy_n" value="10" size="5"></div>
-          <div class="lf-field"><label>Gap (s)</label><input class="lf-input" id="c_cy_gap" value="3" size="5"></div>
-          <div class="lf-field"><label>PASS if success &ge; (%)</label><input class="lf-input" id="c_cy_ok" value="100" size="5"></div>
-          <span class="spacer"></span>
-          <button class="lf-btn primary" id="c_cy_start">Start connect/disconnect cycling</button>
-        </div>
-      </fieldset>
-
       <div class="lf-tablewrap">
         <div class="cap">Classic jobs</div>
         <table class="lf-table" id="c_jobsTable">
@@ -550,181 +563,11 @@
           <tbody></tbody>
         </table>
       </div>
-    </fieldset>
-
-    <details class="c-more" id="c_advanced">
-      <summary>Engineer tools (single checks and manual controls, not needed for normal testing)</summary>
-      <p class="note">The checks here are the same ones step 3 runs. Use them to run or repeat a single check, or to see the SIG test-case list.</p>
-
-    <fieldset class="lf-group" id="av_group">
-      <legend>AVRCP checks, one by one</legend>
-      <div class="lf-row">
-        <div class="lf-field"><label>What to test</label>
-          <select class="lf-input" id="av_scope">
-            <option value="auto" selected>Automatic - about 1 minute, nobody needed at the device</option>
-            <option value="full">Full - automatic checks, then guided steps at the device (about 4 minutes)</option>
-            <option value="buttons">Buttons only - guided button presses at the device</option>
-            <option value="custom">Custom - choose the procedures</option>
-          </select></div>
-        <span class="spacer"></span>
-        <button class="lf-btn primary" id="av_start">Start AVRCP validation</button>
-      </div>
-      <p class="note" id="av_scope_note" style="margin:0 0 6px"></p>
-      <div class="lf-row hidden" id="av_custom">
-        <div class="lf-field"><label>Procedures</label>
-          <div class="lf-radio-checks cf-procs" id="av_procs"><span class="note">loading catalogue...</span></div></div>
-        <div class="lf-field"><label>Operator</label>
-          <select class="lf-input" id="av_operator">
-            <option value="gui">I am at the bench (answer prompts here)</option>
-            <option value="none">Unattended (skip assisted procedures)</option>
-          </select></div>
-      </div>
-      <details class="cf-cat">
-        <summary>Advanced options</summary>
-        <div class="lf-row" style="margin-top:6px">
-          <div class="lf-field"><label>DUT can connect by itself</label>
-            <select class="lf-input cf-decl" data-key="dut_can_connect"><option value="">ask</option><option value="yes">yes</option><option value="no">no</option></select></div>
-          <div class="lf-field"><label>DUT can disconnect by itself</label>
-            <select class="lf-input cf-decl" data-key="dut_can_disconnect"><option value="">ask</option><option value="yes">yes</option><option value="no">no</option></select></div>
-          <label class="lf-check"><input type="checkbox" id="av_trace" checked> record HCI trace (evidence)</label>
-        </div>
-        <p class="note" style="margin:4px 0 0">Checks the DUT against AVRCP v1.6.3, traceable to SIG test-case IDs; every verdict comes from the
-          HCI trace. Pre-compliance testing, not a Bluetooth SIG qualification. The DUT must be paired; the run releases and reconnects it.</p>
-      </details>
-      <div class="cf-prompt hidden" id="av_prompt">
-        <div class="cf-prompt-text" id="av_prompt_text"></div>
-        <div class="c-btns" id="av_prompt_btns"></div>
-      </div>
-      <div class="lf-tablewrap x-area hidden" id="av_progress_wrap">
-        <button type="button" class="x-btn" id="av_clear" data-clear="av_progress_wrap av_result" title="Clear this from the screen. Saved reports are kept." aria-label="Clear these results from the screen">&#10005; Clear</button>
-        <div class="cap" id="av_progress_cap">Procedures</div>
-        <table class="lf-table" id="av_progress"><thead><tr><th>Procedure</th><th>Type</th><th>Verdict</th><th>Checks</th></tr></thead><tbody></tbody></table>
-      </div>
-      <div class="c-result hidden" id="av_result"></div>
-      <details class="cf-cat" id="av_cat">
-        <summary>SIG AVRCP test-case catalogue and coverage</summary>
-        <div class="note" id="av_cat_note"></div>
-        <div class="lf-tablewrap"><table class="lf-table" id="av_catTable">
-          <thead><tr><th>SIG test case</th><th>Group</th><th>Mapping</th><th>Coverage</th><th>Automation</th><th>BluForge procedures / reason</th></tr></thead>
-          <tbody></tbody></table></div>
-      </details>
-    </fieldset>
-
-    <fieldset class="lf-group" id="hf_group">
-      <legend>HFP checks, one by one</legend>
-      <p class="note" style="margin:0 0 8px">Validates the DUT as a Hands-Free device (headset, earbud, speakerphone, car kit) with
-        BluForge as the phone (Audio Gateway): its SDP record, the service level connection (AT+BRSF, AT+BAC, indicators,
-        AT+CHLD, AT+BIND), codec connection and the voice link for CVSD / mSBC / LC3-SWB, volume, indicators, and calls
-        answered, rejected, ended and redialled on the device. Pre-compliance and interoperability testing only: not a
-        Bluetooth SIG Validated Test System, and the results are not qualification results. Uses the selected radio and DUT
-        above; the DUT must be paired. The run takes the DUT's hands-free connection away from the system for its duration.</p>
-      <div class="lf-row">
-        <div class="lf-field"><label>Procedures</label>
-          <div class="lf-radio-checks cf-procs" id="hf_procs"><span class="note">loading catalogue...</span></div></div>
-      </div>
-      <div class="lf-row">
-        <div class="lf-field"><label>Operator</label>
-          <select class="lf-input" id="hf_operator">
-            <option value="gui">I am at the bench (answer prompts here)</option>
-            <option value="none">Unattended (skip assisted procedures)</option>
-          </select></div>
-        <div class="lf-field"><label>DUT can connect by itself</label>
-          <select class="lf-input cf-decl" data-key="dut_can_connect"><option value="">ask</option><option value="yes">yes</option><option value="no">no</option></select></div>
-        <div class="lf-field"><label>DUT can disconnect by itself</label>
-          <select class="lf-input cf-decl" data-key="dut_can_disconnect"><option value="">ask</option><option value="yes">yes</option><option value="no">no</option></select></div>
-        <label class="lf-check"><input type="checkbox" id="hf_trace" checked> record HCI trace (evidence)</label>
-        <span class="spacer"></span>
-        <button class="lf-btn primary" id="hf_start">Start HFP validation</button>
-      </div>
-      <div class="cf-prompt hidden" id="hf_prompt">
-        <div class="cf-prompt-text" id="hf_prompt_text"></div>
-        <div class="c-btns" id="hf_prompt_btns"></div>
-      </div>
-      <div class="lf-tablewrap x-area hidden" id="hf_progress_wrap">
-        <button type="button" class="x-btn" id="hf_clear" data-clear="hf_progress_wrap hf_result" title="Clear this from the screen. Saved reports are kept." aria-label="Clear these results from the screen">&#10005; Clear</button>
-        <div class="cap" id="hf_progress_cap">Procedures</div>
-        <table class="lf-table" id="hf_progress"><thead><tr><th>Procedure</th><th>Type</th><th>Verdict</th><th>Checks</th></tr></thead><tbody></tbody></table>
-      </div>
-      <div class="c-result hidden" id="hf_result"></div>
-      <details class="cf-cat" id="hf_cat">
-        <summary>SIG HFP test-case catalogue and coverage</summary>
-        <div class="note" id="hf_cat_note"></div>
-        <div class="lf-tablewrap"><table class="lf-table" id="hf_catTable">
-          <thead><tr><th>SIG test case</th><th>Group</th><th>Mapping</th><th>Coverage</th><th>Automation</th><th>BluForge procedures / reason</th></tr></thead>
-          <tbody></tbody></table></div>
-      </details>
-    </fieldset>
-
-    <fieldset class="lf-group">
-      <legend>HFP single call (choose the codec, caller ID and call length)</legend>
-      <div class="lf-row">
-        <div class="lf-field"><label>Scenario</label>
-          <select class="lf-input" id="c_hf_scn">
-            <option value="call">Incoming call + SCO audio</option>
-            <option value="sco">Service link + SCO audio</option>
-            <option value="slc">Service-level connection only</option>
-          </select></div>
-        <div class="lf-field"><label>Audio duration (s)</label><input class="lf-input" id="c_hf_dur" value="20" size="5"></div>
-        <div class="lf-field"><label>Caller ID shown on DUT</label><input class="lf-input" id="c_hf_num" value="+15551234567" size="16"></div>
-        <div class="lf-field"><label>Ring timeout (s)</label><input class="lf-input" id="c_hf_ring" value="15" size="5"></div>
-        <div class="lf-field"><label>Voice codec</label>
-          <select class="lf-input" id="c_hf_codec">
-            <option value="auto">Auto (mSBC if the DUT offers it)</option>
-            <option value="msbc">mSBC (wide-band) only</option>
-            <option value="cvsd">CVSD (narrow-band) only</option>
-          </select></div>
-        <div class="lf-field"><label>Audio level (%, 100 = normal)</label><input class="lf-input" id="c_hf_lvl" value="100" size="4"></div>
-        <label class="lf-check" title="Needed for HFP/HF/ICA/BV-04-C and TCA/BV-01-C: the page asks if the earbud rings, if the tone is heard, and to end the call on the earbud"><input type="checkbox" id="c_hf_op" checked> Someone is at the earbud</label>
-        <span class="spacer"></span>
-        <button class="lf-btn primary" id="c_hf_start">Start HFP test</button>
-      </div>
-    </fieldset>
-
-    <fieldset class="lf-group">
-      <legend>AVRCP manual tools</legend>
-      <details class="cf-cat" style="margin-top:0">
-        <summary>Volume steps, player keys and button watch </summary>
-      <div class="lf-row">
-        <div class="lf-field"><label>Absolute-volume steps (0-127)</label>
-          <input class="lf-input" id="c_vol_steps" value="0,32,64,96,127,64" size="22"></div>
-        <button class="lf-btn" id="c_vol_test">Run volume test</button>
-        <span class="spacer"></span>
-        <div class="lf-field"><label>DUT media player (phones)</label>
-          <div class="c-btns">
-            <button class="lf-btn mini" data-plr="status">Status</button>
-            <button class="lf-btn mini" data-plr="play">Play</button>
-            <button class="lf-btn mini" data-plr="pause">Pause</button>
-            <button class="lf-btn mini" data-plr="stop">Stop</button>
-            <button class="lf-btn mini" data-plr="previous">Prev</button>
-            <button class="lf-btn mini" data-plr="next">Next</button>
-          </div></div>
-      </div>
-      <div class="lf-row">
-        <div class="lf-field"><label title="Tick only what the earbud's maker says it supports (its AVRCP ICS). Each ticked key must be seen on the air for AVRCP/CT/PTT/BV-01-C and BV-02-C to pass.">Button watch: keys the earbud claims</label>
-          <div class="lf-radio-checks" id="c_keys">
-            <label><input type="checkbox" value="PLAY" checked><span>Play</span></label>
-            <label><input type="checkbox" value="PAUSE" checked><span>Pause</span></label>
-            <label><input type="checkbox" value="STOP"><span>Stop</span></label>
-            <label><input type="checkbox" value="FORWARD" checked><span>Next</span></label>
-            <label><input type="checkbox" value="BACKWARD" checked><span>Previous</span></label>
-            <label><input type="checkbox" value="FAST_FORWARD"><span>Fast fwd</span></label>
-            <label><input type="checkbox" value="REWIND"><span>Rewind</span></label>
-            <label><input type="checkbox" value="VOLUME_UP"><span>Vol + key</span></label>
-            <label><input type="checkbox" value="VOLUME_DOWN"><span>Vol - key</span></label>
-            <label><input type="checkbox" value="ABSOLUTE_VOLUME" checked><span>Volume change (absolute)</span></label>
-          </div></div>
-        <div class="lf-field"><label>Timeout (s)</label><input class="lf-input" id="c_w_dur" value="120" size="5"></div>
-        <label class="lf-check" title="Prompts appear on this page; answer them while the test runs"><input type="checkbox" id="c_w_op" checked> Someone is at the earbud</label>
-        <button class="lf-btn primary" id="c_w_start">Start button watch</button>
-      </div>
-      </details>
-    </fieldset>
 
     <div class="x-area">
       <button type="button" class="x-btn on-dark" id="c_console_clear" data-clear="c_console" title="Clear this from the screen. Saved reports are kept." aria-label="Clear these results from the screen">&#10005; Clear</button>
       <div class="lf-console" id="c_console"></div>
     </div>
-    </details>
   </section>
 
 </div>

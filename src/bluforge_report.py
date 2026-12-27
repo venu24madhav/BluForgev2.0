@@ -5,8 +5,8 @@
 
 `json_bytes` is a saved result file exactly as the test wrote it (logs/classic/*.json), `csv_bytes` its samples file (optional;
 when given, its checksum is compared with the one stored in the result). Today the A2DP stream test and series, the realistic
-interference stream, the HFP call test and the two AVRCP tests have a report; other test types raise ReportError with that message. To add
-one (HFP, AVRCP, connect cycling): write report_<name>.py with a build() that returns the same kind of model as report_a2dp.py,
+interference stream, the HFP call test, the two AVRCP tests and the connection reliability test have a report; other test types raise ReportError with that message. To add
+one: write report_<name>.py with a build() that returns the same kind of model as report_a2dp.py,
 and name it in BUILDERS.
 
 Standard library only: the PDF is written by pdf_writer.py, the HTML is one self-contained file.
@@ -17,6 +17,7 @@ import report_a2dp
 import report_a2dp_combined
 import report_a2dp_customer
 import report_a2dp_series
+import report_cycle_customer
 import report_profiles
 import report_render
 from report_a2dp import ReportError
@@ -50,7 +51,10 @@ def make(json_bytes, csv_bytes=None, fmt="html", now=None, source_name=None, che
             series = report_a2dp_customer.as_series(json_bytes, csv_bytes) if kind == "a2dp" else json_bytes
             return _customer(series, checks, trace, fmt, now)
         except report_a2dp_customer.NoRuns:          # no run gave data: there are no KPIs to show, only what went wrong
-            pass
+            if not (checks or {}).get("procedures"):
+                return _drawn(report_a2dp_customer.build_failed(series), fmt, now)
+    if kind == "cycle":
+        return _drawn(report_cycle_customer.build(json_bytes), fmt, now)
     if kind == "a2dp_series":
         model = report_a2dp_combined.build(json_bytes, checks, now=now, source_name=source_name)
     else:
@@ -59,7 +63,10 @@ def make(json_bytes, csv_bytes=None, fmt="html", now=None, source_name=None, che
 
 
 def _customer(series, checks, trace, fmt, now):
-    model = report_a2dp_customer.build(series, checks or {}, trace)
+    return _drawn(report_a2dp_customer.build(series, checks or {}, trace), fmt, now)
+
+
+def _drawn(model, fmt, now):
     body = report_a2dp_customer.render_html(model).encode("utf-8") if fmt == "html" else report_a2dp_customer.render_pdf(model, now=now)[0]
     return body, FORMATS[fmt], "%s.%s" % (model["filename"], fmt)
 

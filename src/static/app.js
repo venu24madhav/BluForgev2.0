@@ -224,6 +224,18 @@
     }).catch(function (e) { alert("Stop failed for " + jobId + ": " + e.message); });
   }
 
+  // ---------------------------------------------------------------- recent job history: "Clear" hides the finished jobs listed now, in this
+  // browser only (also after a refresh). Nothing is deleted on the unit, and jobs that finish later are listed again.
+  function jobKey(j) { return j.id + "|" + (j.started || ""); }        // job numbers start again at 1 after a restart, so the start time counts too
+  let clearedJobs = [];
+  try { clearedJobs = JSON.parse(localStorage.getItem("bluforge_history_cleared")) || []; } catch (e) { /* nothing saved */ }
+  function clearHistory() {
+    clearedJobs = STATE.finished.map(jobKey);
+    try { localStorage.setItem("bluforge_history_cleared", JSON.stringify(clearedJobs)); } catch (e) { /* private window */ }
+    renderRadios();
+  }
+  $("history_clear").addEventListener("click", clearHistory);
+
   // ---------------------------------------------------------------- rendering
   function renderRadios() {
     const tbody = document.querySelector("#radiosTable tbody");
@@ -264,7 +276,9 @@
 
     const htbody = document.querySelector("#historyTable tbody");
     htbody.innerHTML = "";
-    STATE.finished.slice().reverse().forEach(function (j) {
+    const shown = STATE.finished.filter(function (j) { return clearedJobs.indexOf(jobKey(j)) === -1; });
+    $("history_clear").classList.toggle("hidden", !shown.length);
+    shown.reverse().forEach(function (j) {
       const tr = el("tr", j.exit_code === 0 ? "idle" : "err");
       tr.appendChild(el("td", null, j.id));
       tr.appendChild(el("td", null, devLabel(j.dev)));
@@ -482,6 +496,15 @@
 
   // ---- packet captures (.pcap for Wireshark) ----
   let snCaps = [], snCapsAt = 0;
+  // "Clear" hides the captures listed now, in this browser only (also after a refresh). The files stay on the unit; new ones are listed again.
+  let clearedCaps = [];
+  try { clearedCaps = JSON.parse(localStorage.getItem("bluforge_captures_cleared")) || []; } catch (e) { /* nothing saved */ }
+  function clearCaptures() {
+    clearedCaps = snCaps.filter(function (c) { return !c.running; }).map(function (c) { return c.file; });
+    try { localStorage.setItem("bluforge_captures_cleared", JSON.stringify(clearedCaps)); } catch (e) { /* private window */ }
+    renderSnCaps();
+  }
+  $("snCaps_clear").addEventListener("click", clearCaptures);
   function snBytes(n) {
     if (n == null) return "";
     return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB";
@@ -517,12 +540,15 @@
     const tbody = document.querySelector("#snCapsTable tbody");
     if (!tbody) return;
     tbody.textContent = "";
-    if (!snCaps.length) {
-      const tr = el("tr"); const td = el("td", null, "No captures yet - tick \"record packet capture\" and start a BLE scan.");
+    const shown = snCaps.filter(function (c) { return clearedCaps.indexOf(c.file) === -1; });
+    $("snCaps_clear").classList.toggle("hidden", !shown.some(function (c) { return !c.running; }));
+    if (!shown.length) {
+      const tr = el("tr"); const td = el("td", null, snCaps.length ? "List cleared. The files are still on the unit, and new captures will appear here." :
+        "No captures yet - tick \"record packet capture\" and start a BLE scan.");
       td.colSpan = 5; tr.appendChild(td); tbody.appendChild(tr);
       return;
     }
-    snCaps.forEach(function (c) {
+    shown.forEach(function (c) {
       const tr = el("tr");
       tr.appendChild(el("td", null, c.file.replace(/^\d+__/, "")));
       tr.appendChild(el("td", null, c.hci == null ? "" : devLabel(c.hci)));

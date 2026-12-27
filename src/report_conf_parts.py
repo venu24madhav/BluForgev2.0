@@ -188,7 +188,6 @@ def conditions(run):
     person, tr = run.get("operator") in ("gui", "tty"), run.get("trace") or {}
     notes = "; ".join(str(x) for x in tr.get("notes") or [])
     rows = [[{"text": "Number of runs", "bold": True}, {"text": "One run. Repeat the test before comparing two devices or firmware versions."}, _cell("info")],
-            [{"text": "Test distance recorded", "bold": True}, {"text": "No. Results obtained at different distances are not comparable."}, _cell("warn")],
             [{"text": "Signal strength", "bold": True}, {"text": "Not measured in this test."}, _cell("nm")],
             [{"text": "User action available", "bold": True}, {"text": "Yes" if person else "No. Functions operated on the DUT were not tested."},
              _cell("pass" if person else "info")],

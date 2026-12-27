@@ -206,7 +206,7 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
     short = [
         "%s was tested %d time%s for %s each%s by BluForge's test radio%s." % (
             who, n_done, "" if n_done == 1 else "s", _fmt(S.get("run_duration_s"), 0, " s"), start_txt,
-            (" at %s m" % _plain(_num(S.get("distance_m")))) if _num(S.get("distance_m")) is not None else ""),
+            ""),
         "Typical results (median of the runs): " + (", ".join(parts) if parts else "none could be measured") + "." +
         ((" Not measured: " + ", ".join(missing) + ".") if missing else ""),
         "Stability over all runs: %s disconnect(s), %s pause(s) asked for by the device, %s radio drop(s)." % tuple(
@@ -214,9 +214,6 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
     ]
 
     setup = [("Device under test (DUT)", who),
-             ("DUT firmware", S.get("dut_firmware") or "Not recorded"),
-             ("Distance between DUT and test radio", (_plain(_num(S.get("distance_m"))) + " m") if _num(S.get("distance_m")) is not None else "Not recorded"),
-             ("Set-up notes", S.get("setup_note") or "None"),
              ("Negotiated codec", "; ".join(sorted({_codec_text(k) for k in runs})) or "Not recorded"),
              ("Test runs", "%d of %d completed, %s each%s" % (n_done, n_req, _fmt(S.get("run_duration_s"), 0, " s"),
                                                               ", each started from a disconnected state" if fresh else
@@ -293,18 +290,14 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
                            else " Sufficient channels remained available after excluding congested channels."))
                           if afh_mins else "Not recorded"},
                  _cell("info" if not afh_mins or min(afh_mins) > 20 else "warn")])
-    cond.append([{"text": "Test distance recorded", "bold": True},
-                 {"text": "Yes" if _num(S.get("distance_m")) is not None else "No. Results obtained at different distances are not comparable."},
-                 _cell("pass" if _num(S.get("distance_m")) is not None else "warn")])
     xr = [_dd(r.get("summary")) for r in _list(doc.get("runs")) if isinstance(r, dict) and isinstance(r.get("summary"), dict)]
     xv = [_num(x.get("xruns")) if x.get("xruns_measured") else None for x in xr]
-    xl = _num(T.get("max_xruns"))
     known = bool(xv) and None not in xv
     cond.append([{"text": "Audio supply from BluForge", "bold": True},
-                 {"text": ("Audio underruns on the test unit per run: %s%s. An underrun is a short gap in the audio that BluForge itself sent." % (
-                     ", ".join(_fmt(x, 0) for x in xv), " (limit set for this test: %s per run)" % _plain(xl) if xl is not None else "")) if known else
+                 {"text": ("Audio underruns on the test unit per run: %s. An underrun is a short gap in the audio that BluForge itself sent." % (
+                     ", ".join(_fmt(x, 0) for x in xv))) if known else
                   "Underruns on the test unit could not be counted in every run."},
-                 _cell("nm") if not known else _cell("pass" if not any(xv) else "fail" if xl is not None and max(xv) > xl else "warn")])
+                 _cell("nm") if not known else _cell("pass" if not any(xv) else "warn")])
     checks = [
         [{"text": "Measurement integrity", "bold": True},
          {"text": "Complete HCI capture with kernel timestamps in every run." if not [t for t in trust if t.startswith("run ")] else
@@ -380,7 +373,6 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
     src_rows.append(("Report generated", now.strftime("%Y-%m-%d %H:%M:%S UTC") + " (customer A2DP report %d, KPI set %s)" % (REPORT_VERSION, S.get("kpi_version", "?"))))
     sections.append({"title": "Traceability", "blocks": [{"type": "kv", "rows": src_rows}]})
 
-    fw = S.get("dut_firmware")
     plain = plain_a2dp(verdict, agg, runs, n_done, n_req, codecs,
                        [V.connect_split(k, phases_by_run.get(i)) for i, k in zip(run_ids, runs)],
                        [(m.get("index"), str(m.get("error"))) for m in rows_meta if m.get("error")],
@@ -388,11 +380,11 @@ def build(json_bytes, csv_bytes=None, now=None, source_name=None):
     return {
         "plain": plain,
         "kind": "a2dp_series", "title": REPORT_TITLE,
-        "subtitle": "Device under test: " + who + (("  |  Firmware %s" % fw) if fw else ""),
+        "subtitle": "Device under test: " + who,
         "verdict": verdict,
-        "filename": "BluForge_A2DP_%s_%s" % (_safe_name((name or addr) + (("_" + fw) if fw else "")), _stamp(S.get("started_at"))),
+        "filename": "BluForge_A2DP_%s_%s" % (_safe_name(name or addr), _stamp(S.get("started_at"))),
         "footer": "BluForge %s | %s | %s | Candela Technologies" % (S.get("tool_version", "?"), REPORT_TITLE, who),
-        "facts": [("Runs", "%d of %d" % (n_done, n_req)), ("Codec", ", ".join(codecs) or "n/a"), ("Firmware", fw or "not recorded"),
+        "facts": [("Runs", "%d of %d" % (n_done, n_req)), ("Codec", ", ".join(codecs) or "n/a"),
                   ("Started", _utc(S.get("started_at")))],
         "sections": sections,
         "cards": V.cards(verdict, agg, runs, n_done, n_req),
@@ -503,7 +495,7 @@ def plain_a2dp(verdict, agg, runs, n_done, n_req, codecs, splits=(), errors=(), 
         head, adv = ("The DUT met all configured acceptance criteria. %d observation(s) recorded during the test require review."
                      % len(obs),
                      "Review the observations above. Before comparing this result with another device or firmware version, repeat the "
-                     "test at a recorded distance under controlled RF conditions.")
+                     "test under controlled RF conditions.")
     elif lv == "pass":
         head, adv = "The DUT met all configured acceptance criteria.", "No corrective action is required."
     else:

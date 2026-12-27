@@ -1,5 +1,5 @@
 /* Steps 2 and 3 of the profile validation: type of device and test. Step 1 (radio and device) belongs to classic.js.
-   It starts the same jobs as the panels under "Advanced" (/api/start) and shows one progress list and one result. Guided steps at the device are drawn by conformance.js.
+   It starts the same jobs as the Advanced Settings (/api/start) and shows one progress list and one result. Guided steps at the device are drawn by conformance.js.
    All text from the server is set with textContent, never innerHTML. */
 (function () {
   "use strict";
@@ -22,12 +22,13 @@
   }
 
   const TOOLS = {
-    a2dp: { quality: "c_a2dp", profile: "c_conformance" }, avrcp: "c_avrcp_conformance", hfp: "c_hfp_conformance",
+    a2dp: { quality: "c_a2dp", profile: "c_conformance" }, avrcp: "c_avrcp_conformance", hfp: "c_hfp_conformance", cycle: "c_cycle",
   };
   const CATALOGS = { c_conformance: "/api/conformance/catalog", c_avrcp_conformance: "/api/avrcp-conformance/catalog",
                      c_hfp_conformance: "/api/hfp-conformance/catalog" };
   const NAMES = { c_a2dp: "A2DP streaming quality", c_conformance: "A2DP profile checks", c_avrcp_conformance: "AVRCP validation",
-                  c_hfp_conformance: "HFP validation" };
+                  c_hfp_conformance: "HFP validation", c_cycle: "Connection reliability test" };
+  const PLAIN = ["c_a2dp", "c_cycle"];       // no checks and no steps at the device; classic.js draws their result
   const CONTROLS = {
     product: [["person", "I operate the device when BluForge asks", "BluForge shows one button to press at a time and moves on as soon as it sees the action."],
               ["none", "Automatic checks only", "Nobody needs to be at the device. Button, call and reconnect checks are reported as not run."]],
@@ -36,11 +37,12 @@
             ["none", "Automatic checks only", "Connect, button and call checks are reported as not run."]],
   };
   // how many steps a person has at most, per test: [product by hand, board by commands]
-  const STEPS = { c_conformance: [5, 2], c_avrcp_conformance: [7, 7], c_hfp_conformance: [9, 7], c_a2dp: [0, 0] };
+  const STEPS = { c_conformance: [5, 2], c_avrcp_conformance: [7, 7], c_hfp_conformance: [9, 7], c_a2dp: [0, 0], c_cycle: [0, 0] };
   const TIMES = { c_a2dp: "about 4 minutes", c_conformance: "about 1 minute", c_avrcp_conformance: "about 1 minute",
                   c_hfp_conformance: "about 2 minutes" };
   // the service class each profile needs on the device
-  const SERVICE = { c_a2dp: /0000110b/i, c_conformance: /0000110b/i, c_avrcp_conformance: /0000110[ce]/i, c_hfp_conformance: /0000111e/i };
+  const SERVICE = { c_a2dp: /0000110b/i, c_conformance: /0000110b/i, c_avrcp_conformance: /0000110[ce]/i, c_hfp_conformance: /0000111e/i,
+                    c_cycle: /0000110b/i };
   const ACTIONS = [["connect", "Connect"], ["disconnect", "Disconnect"], ["play", "Play / Pause"], ["next", "Next track"],
                    ["previous", "Previous track"], ["volume_up", "Volume up"], ["volume_down", "Volume down"], ["call_volume", "Change call volume"],
                    ["answer", "Answer call"], ["hangup", "End call"], ["reject", "Reject call"], ["redial", "Redial"]];
@@ -118,6 +120,10 @@
   // ---------------------------------------------------------------- step 3: start, progress, result
   function hint() {
     const t = tool(), by = $("q_control").value, board = checked("q_type") === "board", n = STEPS[t][board ? 1 : 0];
+    if (t === "c_cycle") {                                   // each connection: both waits, plus about 3.5 s to connect and disconnect
+      const min = Math.round((Number($("c_cy_n").value) || 0) * (2 * (Number($("c_cy_gap").value) || 0) + 3.5) / 60);
+      return "about " + (min > 1 ? min + " minutes" : "1 minute");
+    }
     let s = TIMES[t];
     if (t !== "c_a2dp" && by === "person") s += ", plus up to " + n + " short steps at the device";
     else if (t !== "c_a2dp" && by === "console") s += ", plus up to " + n + " commands to type";
@@ -131,10 +137,13 @@
     $("q_start").disabled = busy || jobOn || !d || !d.paired;
     $("q_stop").classList.toggle("hidden", !run);
     $("q_clear").classList.toggle("hidden", !!run);          // not during a run
-    $("q_a2dp_opts").classList.toggle("hidden", checked("q_test") !== "a2dp");
+    [["q_a2dp_opts", "a2dp"], ["c_extra", "a2dp"], ["av_group", "avrcp"], ["q_cycle_opts", "cycle"]].forEach(function (x) {
+      $(x[0]).classList.toggle("hidden", checked("q_test") !== x[1]);          // every test shows its own settings
+    });
     const uu = d && d.uuids && d.uuids.length ? d.uuids.join(" ") : "";       // empty: not read yet, so no statement
     if (d && d.paired && uu && !SERVICE[tool()].test(uu)) {
-      state("q_hint", "This device does not offer " + checked("q_test").toUpperCase() + ", so most checks will be 'not applicable'.", "bad");
+      state("q_hint", checked("q_test") === "cycle" ? "This device does not offer A2DP. The test needs it: a connection counts once the audio link is ready."
+        : "This device does not offer " + checked("q_test").toUpperCase() + ", so most checks will be 'not applicable'.", "bad");
       return;
     }
     state("q_hint", !d ? "Select and connect your device in step 1." : !d.paired ? "Pair and connect the device in step 1." : hint());
@@ -177,7 +186,7 @@
   function message(o) {
     if (o.m === "proc_start") { $("q_progress").classList.remove("hidden"); verdict(o.procedure, "running"); }
     else if (o.m === "proc_done") { if (o.reason !== "not selected") { $("q_progress").classList.remove("hidden"); verdict(o.procedure, o.verdict, o.reason); } }
-    else if (o.m === "summary" && run.tool !== "c_a2dp") summary(o);
+    else if (o.m === "summary" && PLAIN.indexOf(run.tool) < 0) summary(o);
     else if (o.m === "series_run") $("q_status").textContent = NAMES[run.tool] + ": run " + o.run + " of " + o.of + "...";
   }
   function summary(o) {
@@ -216,6 +225,8 @@
       let params;
       if (t === "c_a2dp") {
         params = { addr: a, duration: "60", runs: "3", level: $("q_level").value, source: "sweep" };
+      } else if (t === "c_cycle") {
+        params = { addr: a, count: $("c_cy_n").value.trim(), gap: $("c_cy_gap").value.trim() };
       } else {
         params = { addr: a, operator: cfg.control === "none" ? "none" : "gui", dut: cfg };
         if (t === "c_conformance") params.level = $("q_level").value;
@@ -229,7 +240,7 @@
   }
   function finished() {
     const t = run.tool;
-    $("q_status").textContent = t === "c_a2dp" ? "A2DP streaming quality test finished. The result and report are below."
+    $("q_status").textContent = PLAIN.indexOf(t) >= 0 ? (t === "c_a2dp" ? "A2DP streaming quality test" : NAMES[t]) + " finished. The result and report are below."
       : NAMES[t] + " finished.";
     $("q_progress").querySelectorAll(".cf-v.run").forEach(function (b) { b.textContent = "NOT RUN"; b.className = "cf-v notrun"; });
     run = null;
@@ -274,11 +285,12 @@
   document.querySelectorAll('input[name="q_type"]').forEach(function (b) { b.addEventListener("change", function () { fillControls(); showType(); save(); }); });
   document.querySelectorAll('input[name="q_test"]').forEach(function (b) { b.addEventListener("change", function () { enable(); save(); }); });
   ["q_control", "q_a2dp_kind", "q_level"].forEach(function (id) { $(id).addEventListener("change", function () { showType(); save(); }); });
+  ["c_cy_n", "c_cy_gap"].forEach(function (id) { $(id).addEventListener("input", enable); });
   $("q_key").addEventListener("click", showKey);
   $("q_check").addEventListener("click", check);
   $("q_start").addEventListener("click", start);
   $("q_stop").addEventListener("click", function () {
-    if (run && window.confirm("Stop the test? Steps not yet done are reported as not run."))
+    if (run && window.confirm("Stop the test?" + (PLAIN.indexOf(run.tool) < 0 ? " Steps not yet done are reported as not run." : "")))
       req("/api/stop", { job_id: run.id }).catch(function (e) { state("q_hint", "Could not stop: " + e.message, "bad"); });
   });
 })();

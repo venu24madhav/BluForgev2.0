@@ -504,7 +504,7 @@ class Pdf:
             lab = fmt_tick(t)
             self.text(x0 - 4 - self._tw(lab, 7), py(t) + 2.4, lab, size=7, color="#57606a")
         xticks, _a, _b = nice_ticks(x_lo, x_hi, 6)
-        for t in xticks:
+        for t in [t for t in xticks if not spec.get("x_whole") or t == int(t)]:
             if x_lo - 1e-9 <= t <= x_hi + 1e-9:
                 self.line(px(t), pb, px(t), pb + 3, width=0.5, color="#8c959f")
                 lab = fmt_tick(t)

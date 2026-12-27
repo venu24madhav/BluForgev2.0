@@ -14,6 +14,7 @@ import hashlib
 import html
 import json
 import os
+import re
 
 import conf_runner as cr
 import conf_trace
@@ -127,7 +128,48 @@ def _codec_text(codec, detail):
 
 
 # ------------------------------------------------------------------ things to note
-def notes(sm, kp, conds, speeds, checks, verdict):
+LIMIT_REASON = re.compile(r"transport active only|\d+ audio xruns|\d+ disconnect|link lost|RSSI offset dipped|link delay p99|link jitter|.*exceeds the limit")
+
+
+PLAIN = ((r"page-timeout|Page Timeout", "the device did not answer the connection request (page timeout)"),
+         (r"is not paired on", "the device is not paired with the test radio"),
+         (r"offers no A2DP profile for codec '(\w+)'", "the codec chosen for the test (%s) is not available between BluForge and this device"),
+         (r"created no audio card .*within (\d+) s", "the device connected, but its audio connection was not ready within %s s"),
+         (r"no A2DP transport within (\d+) ?s", "the device connected, but its audio connection was not ready within %s s"),
+         (r"^audio stream stopped unexpectedly", "the audio stream stopped before the end of the test"),
+         (r"^(Failed: )?(Failed|br-connection-unknown)$", "the connection failed, and no reason was given"))
+
+
+def plain_error(text):
+    """A stored error of the Bluetooth stack in words a customer can use; an unknown one as it is."""
+    for pat, say in PLAIN:
+        m = re.search(pat, str(text), re.S)
+        if m:
+            return say % m.group(1).upper() if "%s" in say else say
+    return str(text).rstrip(". ").replace("the DUT", "the device")
+
+
+def problems(sm, rs):
+    """What went wrong in the tests, as facts. The test has no limits: a stored reason that only says that one was exceeded is left out,
+    and what it was about is stated from the measurement. rs = (test number, its summary)."""
+    out = []
+    for r in sm.get("fail_reasons") or []:
+        m = re.match(r"run (\d+) could not be completed: (.*)", str(r), re.S)
+        if m:
+            out.append("Test %s could not be completed: %s." % (m.group(1), plain_error(m.group(2))))
+    act = [(x["active_pct"], i) for i, x in rs if isinstance(x.get("active_pct"), (int, float)) and x["active_pct"] < 95]
+    if act:
+        out.append("The audio was streaming only %.1f %% of the time in test %s." % min(act))
+    dry = [(i, x["xruns"]) for i, x in rs if x.get("xruns_measured") is not False and isinstance(x.get("xruns"), int) and x["xruns"] > 5]
+    if dry:
+        out.append("BluForge's own audio supply ran short in %s. This can cause short gaps in the sound that do not come from the device." % (
+            _join(["test %s (%d times)" % x for x in dry])))
+    for i, x in rs:
+        out += ["Test %s: %s." % (i, plain_error(r)) for r in x.get("fail_reasons") or [] if not LIMIT_REASON.match(str(r))]
+    return out
+
+
+def notes(sm, kp, conds, speeds, checks, verdict, rs=()):
     by, out = {p["procedure"]: p for p in checks.get("procedures") or []}, []
     if sm.get("damaged"):
         out.append("These results must not be used: %s." % sm["damaged"])
@@ -143,7 +185,7 @@ def notes(sm, kp, conds, speeds, checks, verdict):
         n = sum(int(k.get(key) or 0) for k in kp)
         if n:
             out.append(text % n)
-    out += ["Outside a limit set for this test: %s." % r for r in sm.get("fail_reasons") or [] if "disconnect" not in str(r) and "suspend" not in str(r)]
+    out += problems(sm, rs)
     ear = by.get("audio_listening") or {}
     for c in ear.get("checks") or []:
         d = str(c.get("detail") or "")
@@ -173,6 +215,22 @@ def notes(sm, kp, conds, speeds, checks, verdict):
 
 
 # ------------------------------------------------------------------ the model
+def build_failed(series):
+    """The report of a test in which no run gave data: what was tried and why it did not work, without empty tables and graphs."""
+    _doc, sm = S._load(series)
+    name, asked = (sm.get("dut") or {}).get("name") or sm.get("addr"), sm.get("runs_requested") or len(sm.get("runs") or []) or 1
+    why = [str(r).split(": ", 1) for r in sm.get("fail_reasons") or [] if re.match(r"run \d+ could not be completed: ", str(r))]
+    same = {plain_error(x[1]) for x in why}
+    said = ["In every attempt, %s." % same.pop()] if len(same) == 1 and len(why) > 1 else ["Test %s could not be completed: %s." % (x[0].split()[1], plain_error(x[1])) for x in why]
+    return {"title": TITLE, "name": name, "sub": "%s  |  %s  |  BluForge %s" % (name, S._utc(sm.get("started_at")), sm.get("tool_version", "?")),
+            "kpis": [("Tests completed", "0 of %d" % asked)], "kpi_note": "",
+            "notes": ["No audio was streamed, so there are no measurements to report."] + (said or problems(sm, [])),
+            "tables": [{"title": "1. Test details", "kv": [("Device", name), ("Bluetooth address", sm.get("addr")),
+                        ("Test radio", "%s (hci%s)" % ((sm.get("radio") or {}).get("addr") or NREC, sm.get("hci"))),
+                        ("Tests asked for", "%d%s" % (asked, " of %s s" % sm["run_duration_s"] if sm.get("run_duration_s") else "")), ("Tests tried", str(len(sm.get("runs") or []) or len(why)))]}],
+            "bars": [], "lines": [], "footer": "%s | %s | Candela Technologies" % (TITLE, name), "filename": "BluForge_A2DP_KPI_%s" % _safe_name(name)}
+
+
 def build(series, checks, trace_path=None):
     s = S.build(series)
     doc, sm = S._load(series)
@@ -229,8 +287,7 @@ def build(series, checks, trace_path=None):
            ("Set-up latency", spread(ready)),
            ("Encryption", ("On in every test" if enc else NREC) + (", %s%s%s" % (cap["cipher"], ", %d-bit key" % cap["key_bits"] if cap.get("key_bits") else "", "" if cap.get("own") else " (cipher and key size from the packet capture)") if enc and cap.get("cipher") else "")),
            ("Codec", "; ".join(dict.fromkeys(_codec_text(x.get("codec") or NREC, x.get("codec_detail")) for x in rs))),
-           ("Disconnections", "%d in %d tests" % (sum(int(k.get("disconnects") or 0) for k in kp), len(kp))),
-           ("Firmware", sm.get("dut_firmware") or "Not recorded")]
+           ("Disconnections", "%d in %d tests" % (sum(int(k.get("disconnects") or 0) for k in kp), len(kp)))]
     t3 = {"title": "3. Stream and throughput", "columns": cols("What it is"), "rows": [
         row("Stream start latency (ms)", first, 1, "START request - first audio packet acknowledged"),
         row("Device response to START (ms)", answer, 1, "START request - START accepted"),
@@ -276,7 +333,7 @@ def build(series, checks, trace_path=None):
             "kpis": [("Set-up latency", a(ready, 0, " ms")), ("Stream start latency", a(first, 0, " ms")), ("Stream duration", a(secs, 1, " s")),
                      ("Average throughput", a(kbps, 1, " kbps")), ("Total data", a([v / 1000 for v in tx_b if v is not None], 0, " kB")), ("Total ACL packets", a(n_all)) if counted else ("Audio packets sent", a(n_au))],
             "kpi_note": "Average per test" if many else "",
-            "notes": notes(sm, kp, conds, speeds, checks, s["verdict"]),
+            "notes": notes(sm, kp, conds, speeds, checks, s["verdict"], list(zip(ids, rs))),
             "tables": [t1, {"title": "2. Connection details", "kv": det}, t3] + ([t4] if t4 else []),
             "bars": [{"title": "Connection phases", "note": "ms", "stacked": True, "names": [("Connection (paging)", NAVY), ("Security", AMBER), ("Profile set-up", LIGHT)],
                       "rows": [(label(i), list(x)) for i, x in zip(ids, split)]},
@@ -367,7 +424,7 @@ def render_html(m):
         '<section class="section"><div class="kp">%s</div><p class="avg">%s</p></section>' % ("".join("<div><span>%s</span><b>%s</b></div>" % (_e(k), _e(v)) for k, v in m["kpis"]), _e(m["kpi_note"])),
         panel("Key Observations", '<ul class="notes">%s</ul>' % "".join("<li>%s</li>" % _e(x) for x in m["notes"])) if m["notes"] else "",
         "".join(panel(t["title"], table(t)) for t in m["tables"]),
-        panel("%d. Graphs" % (len(m["tables"]) + 1), '<div class="two">%s</div>%s' % ("".join(bars(b) for b in m["bars"]), "".join(T._line(x, 130) for x in m["lines"]))),
+        panel("%d. Graphs" % (len(m["tables"]) + 1), '<div class="two">%s</div>%s' % ("".join(bars(b) for b in m["bars"]), "".join(T._line(x, 130) for x in m["lines"]))) if m["bars"] or m["lines"] else "",
         '<div class="footer">%s</div></main></body></html>' % _e(m["footer"])])
 
 
@@ -397,6 +454,8 @@ def render_pdf(m, now=None):
             d.table([("", 2.6, "l"), ("", 9.4, "l")], [[{"text": k, "bold": True}, str(v)] for k, v in t["kv"]], size=8, header=False, pad_y=2.2)
         else:
             d.table(t["columns"], t["rows"], size=8, pad_y=2.4)
+    if not m["bars"] and not m["lines"]:
+        return d.save(now=now), len(d.pages)
     d.heading("%d. Graphs" % (len(m["tables"]) + 1), size=11.5, rule=False, keep=BARS_H + len(m["lines"]) * 170)
     half = (W - 22) / 2
     for n in range(0, len(m["bars"]), 2):

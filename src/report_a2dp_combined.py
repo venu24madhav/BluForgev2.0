@@ -151,5 +151,5 @@ def build(series=None, checks=None, now=None, source_name=None):
                 plain={"headline": verdict["label"], "checks": _observations(s, c), "advice": ""},
                 filename=main["filename"].replace("_A2DP_validation_", "_A2DP_"), footer=main["footer"].replace(C.REPORT_TITLE, REPORT_TITLE),
                 facts=[("Streaming runs", sf.get("Runs", "not run")), ("Functions", cf.get("Functions", "not run")), ("Codec", ", ".join(codecs))]
-                + ([("Firmware", sf["Firmware"])] if s else []) + [("Started", dict(main["facts"])["Started"])],
+                + [("Started", dict(main["facts"])["Started"])],
                 sections=_sections(s, c, checks))

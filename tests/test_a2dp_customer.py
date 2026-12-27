@@ -46,6 +46,31 @@ class Report(unittest.TestCase):
     def setUpClass(cls):
         cls.raw = _bytes(_series())
 
+    def test_no_limits_firmware_distance_or_note_and_problems_are_facts(self):
+        d = _series()
+        d["summary"].update(dut_firmware="9.9.9", distance_m=7.0, setup_note="far corner", fail_reasons=[
+            "run 1 failed: 9 audio xruns/underruns (> 5); no samples collected", "run 3 could not be completed: the device did not answer"])
+        d["runs"][0]["summary"].update(active_pct=90.0, xruns=9, xruns_measured=True, fail_reasons=[
+            "transport active only 90.0% of the time (< 95.0%)", "9 audio xruns/underruns (> 5)", "no samples collected"])
+        m = R.build(_bytes(d), {})
+        page, text = R.render_html(m), " ".join(m["notes"])
+        for gone in ("9.9.9", "far corner", "Firmware", "istance", "limit", "(> 5)", "95.0%"):
+            self.assertNotIn(gone, page)
+        for said in ("only 90.0 % of the time in test 1", "test 1 (9 times)", "Test 1: no samples collected.", "Test 3 could not be completed: the device did not answer."):
+            self.assertIn(said, text)
+
+    def test_a_test_without_any_data_says_why_and_shows_nothing_empty(self):
+        d = _series()
+        d["runs"] = []
+        d["summary"].update(runs_done=0, kpis={}, runs=[{"index": i, "error": "x"} for i in (1, 2, 3)], fail_reasons=[
+            "run %d could not be completed: Failed: br-connection-page-timeout" % i for i in (1, 2, 3)] + ["no run produced a result"])
+        page = bluforge_report.make(_bytes(d), None, "html")[0].decode()
+        self.assertIn("In every attempt, the device did not answer the connection request (page timeout).", page)
+        self.assertIn("0 of 3", page)
+        for gone in ("NOT VALID", "limit", "irmware", "istance", "Graphs", "median"):
+            self.assertNotIn(gone, page)
+        self.assertTrue(bluforge_report.make(_bytes(d), None, "pdf")[0].startswith(b"%PDF"))
+
     def test_tables_use_averages_and_no_grade(self):
         m = R.build(self.raw, {})
         page = R.render_html(m)
@@ -102,9 +127,14 @@ class Report(unittest.TestCase):
         one["summary"]["csv_sha256"] = "00" * 32
         self.assertIn("must not be used", bluforge_report.make(_bytes(one), b"x")[0].decode())
 
+    def test_a_stopped_stream_is_said_in_plain_words(self):
+        import report_a2dp_customer
+        self.assertEqual(report_a2dp_customer.plain_error("audio stream stopped unexpectedly: audio writer stopped: [Errno 32] Broken pipe"),
+                         "the audio stream stopped before the end of the test")
+
     def test_no_run_with_data_falls_back(self):
         empty = _bytes({"schema": 2, "runs": [], "summary": {"test": "a2dp_series", "addr": ADDR, "runs_requested": 1, "runs": [{"index": 1, "error": "x"}]}})
-        self.assertIn(b"RESULT NOT VALID", bluforge_report.make(empty)[0])
+        self.assertIn(b"there are no measurements to report", bluforge_report.make(empty)[0])
         self.assertIn(b"RESULT NOT VALID", bluforge_report.make_a2dp_checks(checks(GOOD), empty)[0])
 
 
