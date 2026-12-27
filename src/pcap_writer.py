@@ -118,6 +118,35 @@ def without_keys(opcode, p):
     return bytes(p[:a]) + bytes(b - a) + bytes(p[b:])
 
 
+def _snoop(data):
+    """(record header, monitor opcode, unix time in microseconds, payload) of each packet in a BTSnoop file (HCI monitor), as bytes."""
+    if data[:8] != b"btsnoop\0" or data[12:16] != b"\x00\x00\x07\xd1":
+        raise ValueError("not a BTSnoop file of the HCI monitor")
+    o = 16
+    while o + 24 <= len(data):
+        n, flags, ts = struct.unpack(">4xII4xq", data[o:o + 24])
+        if o + 24 + n > len(data):
+            return
+        yield data[o:o + 24], flags & 0xFFFF, ts - 0x00DCDDB30F2F8000, data[o + 24:o + 24 + n]
+        o += 24 + n
+
+
+def snoop_without_keys(data):
+    """The same BTSnoop file with every key blanked. Messages between programs and the kernel (opcode 14 and up) can carry keys too: all blank."""
+    return data[:16] + b"".join(h + (without_keys(op, p) if op < 14 else bytes(len(p))) for h, op, _t, p in _snoop(data))
+
+
+def snoop_to_pcap(data):
+    """A profile run's BTSnoop capture as a pcap for Wireshark: every HCI packet, with every key blanked."""
+    out = [GLOBAL_HEADER]
+    for _h, op, us, p in _snoop(data):
+        if op in H4_OF:
+            way, kind = H4_OF[op]
+            n = len(p) + 5
+            out.append(struct.pack("<IIII", us // 1000000, us % 1000000, n, n) + struct.pack(">IB", way, kind) + without_keys(op, p))
+    return b"".join(out)
+
+
 class RunCapture:
     """The packet capture of one Classic run. A full or failing disk ends the capture, never the test."""
 

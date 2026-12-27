@@ -196,7 +196,7 @@
     }
     if (o.report && window.BFConformance) {
       const p = el("div");
-      [["Open the report", "report.html"]].concat(window.BFConformance.hasPdf(o.report, o) ? [["PDF", "report.pdf"]] : []).forEach(function (l) {
+      [["Open the report", "report.html"]].concat(window.BFConformance.hasPdf(o.report, o) ? [["PDF", "report.pdf"]] : [], [["Packets (PCAP)", "packets.pcap"]]).forEach(function (l) {
         const a = el("a", "lf-link c-report-link", l[0]);
         a.href = window.BFConformance.reportUrl(o.report, l[1]);
         a.target = "_blank"; a.rel = "noopener";

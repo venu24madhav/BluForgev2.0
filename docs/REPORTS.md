@@ -3,7 +3,7 @@
 After an **A2DP stream test** or a **realistic interference stream** BluForge can give you a report of the run as a **PDF** or as one
 self-contained **HTML** file: the KPIs (link delay, jitter, RSSI, throughput and more), each one checked against the limit you set (or
 reported without one), the checks that say whether the measurement and the result file can be trusted, charts, and the raw sampling
-rows. Reports for HFP, AVRCP and connect cycling are the next step; they will use the same machinery (see "Adding a report").
+rows. A report for connect cycling is the next step; it will use the same machinery (see "Adding a report").
 
 ## The A2DP report (since 2026-12-27)
 An A2DP test (one run or a series) now gives the customer report of `src/report_a2dp_customer.py`: a KPI strip, *Key Observations*, connection
@@ -18,6 +18,15 @@ addresses are in it. A capture stops at 200 MB, and none is made when less than 
 
 **Font.** The PDF is set in Century Gothic. The font is embedded only when its files are on the unit (`pdf_writer.FONT_DIRS`); otherwise the
 reader's computer supplies it or a similar one.
+
+## The AVRCP and HFP reports (since 2026-12-28)
+An AVRCP or HFP validation run gives a report in the same style (`src/report_avrcp_customer.py`, `src/report_hfp_customer.py`). Times, packets and
+commands are read from the run's packet capture. These come from the run instead: what the person at the device answered, which calls worked, and the
+HFP voice quality (an estimate) and audio delay. Older runs open in this style too. A run whose capture has no AVRCP or hands-free exchange keeps the
+profile report. The AVRCP run sets the volume 10 times, so its answer time is an average.
+
+**Packet capture.** Every validation run (A2DP, AVRCP, HFP) has *Packets (PCAP)* next to its report links, or `/api/conformance/run/<run>/packets.pcap`.
+Link keys, PIN codes and pairing keys are replaced by zeros in every download, `trace.btsnoop` too. An HFP capture holds the voice audio of the test.
 
 ## Getting one
 * **On the page:** when a run finishes, its result box (Bluetooth Classic tab, and the line under *Realistic interference*) ends with

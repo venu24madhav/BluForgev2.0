@@ -164,11 +164,11 @@ def notes(sm, kp, conds, speeds, checks, verdict):
         out.append("The throughput dropped for short moments in %s, to %.0f kbps at the lowest%s." % (
             _join(["test %s" % x[0] for x in slow]), min(x[1] for x in slow), ", and then recovered" if all(x[2] for x in slow) else ""))
     afh = [c["afh_channels_min"] for c in conds if c.get("afh_channels_min") is not None]
-    radio = (["the signal was weaker than the ideal range"] if any((c.get("rssi_min") or 0) < 0 for c in conds) else []) + (
-        ["the 2.4 GHz band was crowded (%d of 79 channels in use)" % min(afh)] if afh and min(afh) < 40 else [])
-    if radio:
-        t = " and ".join(radio)
-        out.append("%s. This can cause short slowdowns." % (t[0].upper() + t[1:]))
+    weak = [c["rssi_avg"] for c in conds if c.get("rssi_avg") is not None and c["rssi_avg"] <= -1]
+    if weak:
+        out.append("The signal was on average %.0f dB below the ideal range in the weakest test. A weak signal can cause short slowdowns." % -min(weak))
+    if afh and min(afh) < 40:
+        out.append("The radio used as few as %d of the 79 Bluetooth channels, which usually means that other 2.4 GHz devices were active nearby. This can cause short slowdowns." % min(afh))
     return out
 
 
@@ -235,7 +235,7 @@ def build(series, checks, trace_path=None):
         row("Stream start latency (ms)", first, 1, "START request - first audio packet acknowledged"),
         row("Device response to START (ms)", answer, 1, "START request - START accepted"),
         row("Stream duration (s)", secs, 1, "Time the audio stream was measured"),
-        row("Average throughput (kbps)", kbps, 1, "Data acknowledged by the device's link"),
+        row("Average throughput (kbps)", kbps, 1, "Acknowledged data, packet headers included"),
         row("Total data sent (kB)", [v / 1000 if v is not None else None for v in tx_b], 1, "ACL data acknowledged, 1 kB = 1000 bytes"),
         row("Audio packets sent (TX)", n_au, 0, "Audio (media) packets delivered"),
         ] + ([
@@ -317,10 +317,11 @@ def draw_bars(d, x, top, w, ch):
         d.rect(lx, top + 29, 8, 5, fill=c)
         d.text(lx + 11, top + 34.5, n, size=7.5, color="#32383f")
         lx += d._tw(n, 7.5) + 21
-    left, span = 32.0, w - 32.0 - 48.0
+    left = ch.get("left", 32.0)
+    span, high = w - left - 48.0, ch.get("h", BARS_H)
     tot = lambda vs: sum(vs) if ch["stacked"] else max(vs)  # noqa: E731
     top_v = max([tot([v or 0 for v in vs]) for _l, vs in ch["rows"]] or [1.0]) or 1.0
-    rh = (BARS_H - 44) / max(1, len(ch["rows"]))
+    rh = (high - 44) / max(1, len(ch["rows"]))
     for n, (lab, vs) in enumerate(ch["rows"]):
         y, k = top + 42 + n * rh, 1 if ch["stacked"] else len(vs)
         bh = min(15.0 if ch["stacked"] else 11.0, (rh - 5) / k)
@@ -355,7 +356,7 @@ def render_html(m):
             return '<table class="data-table kv"><tbody>%s</tbody></table>' % "".join("<tr><th>%s</th><td>%s</td></tr>" % (_e(k), _e(v)) for k, v in t["kv"])
         return T._table(t)
     def bars(ch):
-        d = Svg(330, BARS_H, ch["title"])
+        d = Svg(330, ch.get("h", BARS_H), ch["title"])
         draw_bars(d, 0, 0, 330, ch)
         return "<div>%s</div>" % d.out()
     panel = lambda t, b: '<section class="section"><div class="panel">%s%s</div></section>' % ("<h2>%s</h2>" % _e(t) if t else "", b)  # noqa: E731
@@ -396,13 +397,15 @@ def render_pdf(m, now=None):
             d.table([("", 2.6, "l"), ("", 9.4, "l")], [[{"text": k, "bold": True}, str(v)] for k, v in t["kv"]], size=8, header=False, pad_y=2.2)
         else:
             d.table(t["columns"], t["rows"], size=8, pad_y=2.4)
-    d.heading("%d. Graphs" % (len(m["tables"]) + 1), size=11.5, rule=False, keep=BARS_H + 2 * 170)
+    d.heading("%d. Graphs" % (len(m["tables"]) + 1), size=11.5, rule=False, keep=BARS_H + len(m["lines"]) * 170)
     half = (W - 22) / 2
-    for i, b in enumerate(m["bars"]):
-        draw_bars(d, L + i * (half + 22), d.y, half, b)
-    d.y += BARS_H + 12
+    for n in range(0, len(m["bars"]), 2):
+        for i, b in enumerate(m["bars"][n:n + 2]):
+            draw_bars(d, L + i * (half + 22), d.y, half, b)
+        d.y += max(b.get("h", BARS_H) for b in m["bars"][n:n + 2]) + 12
     for x in m["lines"]:
-        d.chart(x, height=130)
+        room = pdf_writer.PAGE_H - d.BOTTOM - d.y - 34                  # a slightly lower graph rather than a page for it alone
+        d.chart(x, height=room if 100 <= room < 130 else 130)
         d.space(4)
     return d.save(now=now), len(d.pages)
 

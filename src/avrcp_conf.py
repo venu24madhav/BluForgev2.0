@@ -99,7 +99,7 @@ PROCEDURES = {
                    "notification after volume up shows the Target reacted."},
     "absolute_volume": {
         "title": "Absolute volume set by the tester", "automation": "auto", "spec": S_VOL,
-        "summary": "Sets the absolute volume (SetAbsoluteVolume) to a new value and back. Each response must be "
+        "summary": "Sets the absolute volume (SetAbsoluteVolume) to a new value and back, five times. Each response must be "
                    "ACCEPTED with one parameter, top bit clear, within TMTC (200 ms); the value the DUT reports is the one "
                    "it actually set; no Volume Changed notification may follow our own command."},
     "buttons_ct": {
@@ -726,6 +726,9 @@ def p_passthrough_tg(ctx):
     return checks, notes, {}
 
 
+VOLUME_COMMANDS = 10             # an even number; the answer time is their average
+
+
 def p_absolute_volume(ctx):
     _need(ctx, "TG")
     ver = version_tuple(ctx.profile.get("tg_version_raw"))
@@ -748,14 +751,16 @@ def p_absolute_volume(ctx):
     tag = ("tester", "SetAbsoluteVolume")
     target = vol - 16 if vol >= 16 else vol + 16
     steps = []
-    for want in (target, vol):
+    for n, want in enumerate((target, vol) * (VOLUME_COMMANDS // 2)):          # the last one puts the volume back
         t0 = ctx.st.now()
         ctx.st.set_volume(want)
         ctx.st.wait(lambda: any(m["from"] == "dut" and m.get("pdu") == 0x50 and m["cr"] == "response"
                                 for m in avrcp_msgs(ctx, t0) or []), 3)
-        ctx.st.pump(1.5)                              # room for a (forbidden) CHANGED notification
+        ctx.st.pump(1.5 if n < 2 else 0.5)             # room for a (forbidden) CHANGED notification
         r = avrcp_checks.set_volume_step(avrcp_msgs(ctx, t0) or [], want, t0, ctx.st.now())
         steps.append(r)
+        if n > 1 and r["verdict"] == "pass" and (r.get("response_ms") or 0) <= T_MTC_MS:
+            continue                                      # a repeat for the average: listed as a check only when it goes wrong
         if r["verdict"] == "not_sent":
             notes.append("volume %d: %s" % (want, r["reason"]))
             continue

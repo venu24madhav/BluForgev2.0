@@ -508,6 +508,10 @@
         wrap.appendChild(document.createTextNode(" "));
         wrap.appendChild(pa);
       }
+      const ca = el("a", "c-report-link", "Packets (PCAP)");
+      ca.href = window.BFConformance.reportUrl(sm.report, "packets.pcap");
+      wrap.appendChild(document.createTextNode(" "));
+      wrap.appendChild(ca);
       box.appendChild(wrap);
     }
   }

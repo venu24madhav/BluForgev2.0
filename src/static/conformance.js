@@ -321,6 +321,10 @@
         li.appendChild(document.createTextNode(" \u00b7 "));
         li.appendChild(pa);
       }
+      const ca = el("a", "lf-link", "Packets (PCAP)");
+      ca.href = reportUrl(o.report, "packets.pcap");
+      li.appendChild(document.createTextNode(" \u00b7 "));
+      li.appendChild(ca);
       box.appendChild(ul);
       ul.appendChild(li);
     } else box.appendChild(ul);

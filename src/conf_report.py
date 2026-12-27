@@ -70,6 +70,23 @@ def csv_bytes(report):
     return buf.getvalue().encode("utf-8")
 
 
+def customer_report(report, trace_path, fmt="html"):
+    """(bytes, file name) of the KPI report of an AVRCP or HFP run, or None when its capture has nothing to report on (the profile
+    is missing, or no connection was made): the profile report is used then."""
+    import report_a2dp_customer
+    import report_avrcp_customer
+    import report_hfp_customer
+    mod = {"avrcp": report_avrcp_customer, "hfp": report_hfp_customer}.get(report.get("suite"))
+    if mod is None or not trace_path or not os.path.isfile(trace_path):
+        return None
+    try:
+        m = mod.build(report, trace_path)
+    except mod.NoData:
+        return None
+    body = report_a2dp_customer.render_html(m).encode("utf-8") if fmt == "html" else report_a2dp_customer.render_pdf(m)[0]
+    return body, "%s.%s" % (m["filename"], fmt)
+
+
 def save(report, logs_dir, recorder=None):
     """Write all files; returns the run folder. Never raises on a write problem of the trace (it is noted instead)."""
     run = report["run"]
@@ -95,10 +112,21 @@ def save(report, logs_dir, recorder=None):
         import report_avrcp_conf as rmod
     else:
         import report_a2dp_combined as rmod
-    model, pdf = rmod.build(None, report) if S["name"] == "a2dp" else rmod.build(report), True
-    durable.atomic_write_bytes(os.path.join(folder, "report.html"), report_render.render_html(model).encode("utf-8"))
+    trace, pdf = os.path.join(folder, "trace.btsnoop") if (run.get("trace") or {}).get("file") else None, True
+
+    def page(fmt):
+        try:
+            got = customer_report(report, trace, fmt)
+        except Exception as e:                     # a problem in the KPI report must not lose the run
+            got = None
+            run.setdefault("notes", []).append("KPI report not written: %s: %s" % (type(e).__name__, e))
+        if got:
+            return got[0]
+        model = rmod.build(None, report) if S["name"] == "a2dp" else rmod.build(report)
+        return report_render.render_html(model).encode("utf-8") if fmt == "html" else report_render.render_pdf(model)
+    durable.atomic_write_bytes(os.path.join(folder, "report.html"), page("html"))
     try:
-        durable.atomic_write_bytes(os.path.join(folder, "report.pdf"), report_render.render_pdf(model))
+        durable.atomic_write_bytes(os.path.join(folder, "report.pdf"), page("pdf"))
     except Exception as e:                         # the HTML report stands on its own; a PDF problem must not lose the run
         pdf = False
         run.setdefault("notes", []).append("PDF report not written: %s" % e)

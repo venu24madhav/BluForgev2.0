@@ -37,6 +37,7 @@ from version import __version__, RESULT_SCHEMA
 import os
 import re
 import signal
+import struct
 import shutil
 import socket
 import subprocess
@@ -60,8 +61,10 @@ CLUSTER = None         # set in main(): a cluster.Cluster when this server shoul
 import avrcp_conf
 import dut_control
 import hfp_conf
+import pcap_writer
 LICENSE = bt_license.LicenseCheck(mode="off")    # replaced in main(); 'off' keeps imports and the tests license-free
 import conf_catalog
+import conf_report
 import conf_runner
 import conf_ts_import
 
@@ -78,7 +81,7 @@ CLASSIC_JOB_KINDS = ("c_a2dp", "c_load", "c_traffic", "c_avrcp_watch", "c_cycle"
 CONF_DIR = os.path.join(os.path.dirname(RESULTS_DIR), "conformance")
 CONF_FOLDER_RE = re.compile(r"^\d{8}-\d{6}_[0-9A-F]{12}(_avrcp|_hfp)?$")  # A2DP runs, AVRCP (_avrcp) and HFP (_hfp) runs
 CONF_FILES = {"report.html": "text/html; charset=utf-8", "report.pdf": "application/pdf", "report.json": "application/json",
-              "testcases.csv": "text/csv", "trace.btsnoop": "application/octet-stream"}
+              "testcases.csv": "text/csv", "trace.btsnoop": "application/octet-stream", "packets.pcap": "application/vnd.tcpdump.pcap"}
 PROMPT_ID_RE = re.compile(r"^p\d{1,4}$")
 ANSWER_RE = re.compile(r"^[a-z][a-z ]{0,19}$")
 ADDR_RE = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
@@ -1392,7 +1395,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, hfp_conformance_catalog())
         elif path.startswith("/api/conformance/run/"):
             parts = path.split("/")
-            if len(parts) == 6 and self._a2dp_checks_report(parts[4], parts[5]):
+            if len(parts) == 6 and (self._run_capture(parts[4], parts[5], merged) or self._a2dp_checks_report(parts[4], parts[5])
+                                    or self._kpi_report(parts[4], parts[5])):
                 return
             hit = conformance_file(parts[4], parts[5]) if len(parts) == 6 else None
             if hit is None and merged and len(parts) == 6 and CONF_FOLDER_RE.match(parts[4]) and parts[5] in CONF_FILES:
@@ -1527,6 +1531,55 @@ class Handler(BaseHTTPRequestHandler):
             print("[!] A2DP report %s: %s" % (folder, e), file=sys.stderr, flush=True)
             return False
         self._send_report(body, ctype, fname, fmt)
+        return True
+
+    def _kpi_report(self, folder, name):
+        """The AVRCP or HFP report of a run of this unit, built now from its result and capture. False: the file saved with the run is served."""
+        fmt = {"report.html": "html", "report.pdf": "pdf"}.get(name)
+        hit = conformance_file(folder, "report.json") if fmt and folder.endswith(("_avrcp", "_hfp")) else None
+        if not hit:
+            return False
+        try:
+            with open(hit[0], encoding="utf-8") as f:
+                got = conf_report.customer_report(json.load(f), (conformance_file(folder, "trace.btsnoop") or [None])[0], fmt)
+        except Exception as e:
+            print("[!] report %s: %s" % (folder, e), file=sys.stderr, flush=True)
+            return False
+        if not got:
+            return False
+        self._send_report(got[0], CONF_FILES[name], got[1], fmt)
+        return True
+
+    def _run_capture(self, folder, name, merged):
+        """The packet capture of a profile run, as a pcap or as BTSnoop. Pairing keys are blanked here, so a run made by an older version,
+        or on a resource that has one, is safe to hand on too. False when `name` is another file."""
+        if name not in ("packets.pcap", "trace.btsnoop") or not CONF_FOLDER_RE.match(folder or ""):
+            return False
+        hit, data = conformance_file(folder, "trace.btsnoop"), None
+        if hit:
+            with open(hit[0], "rb") as f:
+                data = f.read()
+        elif merged:
+            got = cluster_safe(CLUSTER.fetch_conformance, None, folder, "trace.btsnoop")
+            data = got[2] if got else None
+        if not data:
+            self._send(404, {"error": "no packet capture for this run"})
+            return True
+        try:
+            body = pcap_writer.snoop_to_pcap(data) if name.endswith(".pcap") else pcap_writer.snoop_without_keys(data)
+        except (ValueError, struct.error) as e:
+            self._send(500, {"error": "the packet capture is damaged (%s)" % e})
+            return True
+        self.send_response(200)
+        self.send_header("Content-Type", CONF_FILES[name])
+        self.send_header("Content-Disposition", 'attachment; filename="%s_%s"' % (folder, name))
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except OSError:                                                  # the browser went away
+            pass
         return True
 
     def _classic_compare(self, path, merged):

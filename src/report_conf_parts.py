@@ -32,6 +32,22 @@ def own_words(text):
     return re.sub(r"\boperator answered\b", "answer of the person at the DUT", text)
 
 
+def not_completed(procs, name):
+    """What to say first when BluForge itself could not carry out part of the run, so nobody takes it for the device's doing."""
+    bad = [p for p in procs if p.get("verdict") == "ERROR"]
+    if not bad:
+        return []
+    why = own_words(re.sub(r"^tester problem:\s*", "", str(bad[0].get("reason") or "")))
+    return [re.sub(r"\bDUT\b", "device", "BluForge could not complete %d step(s) of this test: %s%s. The results are incomplete, so please repeat the test." % (
+        len(bad), ", ".join(name(p) for p in bad[:4]) + (" and more" if len(bad) > 4 else ""), " (%s)" % why if why else ""))]
+
+
+def finding(name, detail):
+    """A check of the device that did not give the expected result, for the reader of a report."""
+    text = 'Expected: "%s". Seen: %s.' % (own_words(name), own_words(detail) if detail else "something else")
+    return re.sub(r"\bDUT\b", "device", text).replace("BlueZ", "BluForge")
+
+
 def sentence(text):
     text = own_words(text).strip()
     return text[:1].upper() + text[1:]
