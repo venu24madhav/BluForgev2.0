@@ -32,8 +32,8 @@ dropouts. Over-the-air retries are not reported by the radio; they show in the 9
   previous firmware as the yardstick.
 
 ## Before / after (a firmware change, or two devices)
-Test both in the same place, at the same distance, with the same number of runs, then use *Compare two A2DP tests* on the
-Bluetooth Classic tab. For each KPI the comparison says **better**, **worse**, **no clear change** or **cannot tell**:
+Test both in the same place, at the same distance, with the same number of runs, then open
+`/api/classic/compare/<test A>/<test B>.html` (or `.pdf`), with the result names without `.json`. For each KPI the comparison says **better**, **worse**, **no clear change** or **cannot tell**:
 
 * A change is called only when **every run of one is better than every run of the other**, and the difference is larger than
   the measurement resolves (1 ms for times). Otherwise: no clear change.

@@ -263,7 +263,6 @@ table.lf-table td.wrap { white-space: normal; max-width: 420px; }
 
 /* LANforge cluster: a heading row for each unit in the radios table */
 table.lf-table tr.unitrow td { background: #e4eefa; color: #123; font-weight: 700; font-size: 11px; padding: 3px 8px; border-top: 2px solid var(--lf-border); }
-.c-cmp-hint { font-size: 12px; color: var(--muted, #57606a); }
 /* ---- conformance panel */
 .cf-procs label { gap: 5px; }
 .cf-tag { font-size: 9px; padding: 0 4px; border: 1px solid var(--lf-border); border-radius: 2px; color: #567; background: #f4f8fb; }

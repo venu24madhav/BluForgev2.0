@@ -81,6 +81,12 @@ class Page(unittest.TestCase):
         for i in ("c_dev", "c_reserve", "c_scan", "c_devTable", "c_addr", "c_pair", "c_connect", "c_dut", "c_step_state"):
             self.assertNotIn("details", self.tree.found[i][0]["inside_tags"], i)
 
+    def test_advanced_section_has_no_comparison_panel(self):
+        self.assertIn("<legend>Advanced</legend>", self.html)
+        for gone in ("Extra tests", "Compare two A2DP tests", "c_cmp_", "loadSeries"):
+            self.assertNotIn(gone, self.html)
+            self.assertNotIn(gone, read("classic.js"))
+
     def test_the_script_redraws_the_charts_when_the_fold_opens(self):
         self.assertRegex(read("classic.js"), r'\$\("c_more"\)\.addEventListener\("toggle", drawAll\)')
 

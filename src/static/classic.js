@@ -516,29 +516,6 @@
     }
   }
 
-  // The saved A2DP test series of every unit, for the before/after comparison.
-  async function loadSeries() {
-    let res;
-    try { res = (await get("/api/classic/results")).results || []; } catch (e) { banner("Could not list the saved tests: " + e.message, true); return; }
-    const series = res.filter(function (r) { return r.test === "a2dp_series" && r.file; });
-    ["c_cmp_a", "c_cmp_b"].forEach(function (id, i) {
-      const sel = $(id), keep = sel.value;
-      sel.innerHTML = "";
-      series.forEach(function (r) {
-        const sm = r.summary || {}, d = sm.dut || {};
-        const when = r.mtime ? new Date(r.mtime * 1000).toLocaleString() : "";
-        const o = el("option", null, when + " - " + (d.name || r.addr || "?") + (sm.dut_firmware ? " FW " + sm.dut_firmware : "") +
-          " - " + (sm.runs_done || "?") + " runs" + (r.pass ? "" : " (FAIL)"));
-        o.value = r.file.replace(/\.json$/, "");
-        sel.appendChild(o);
-      });
-      if (keep) sel.value = keep;
-      if (!sel.value && series.length) sel.selectedIndex = Math.min(i === 0 ? 1 : 0, series.length - 1);
-    });
-    setText("c_cmp_hint", series.length ? series.length + " A2DP test(s) found. A = before, B = after. Test both in the same place, at the same distance, with the same number of runs."
-      : "No A2DP test with several runs saved yet: run the A2DP test first.");
-  }
-
   // ---------------------------------------------------------------- operator prompts (HFP, button watch)
   const OP_JOBS = {};
   function isOpJob(id) {
@@ -849,7 +826,7 @@
       else if (o.m === "series_run") resetLive("A2DP test, run " + o.run + " of " + o.of);
       else if (o.m === "prompt" && isOpJob(evt.job_id)) showOpPrompt(o, evt.job_id);
       else if (o.m === "prompt_done") hideOpPrompt(evt.job_id, o.id);
-      else if (o.m === "summary" && o.test !== "conformance" && o.test !== "avrcp-conformance" && o.test !== "hfp-conformance") { showResult(o, dev_); $("c_result").classList.remove("hidden"); if (o.test === "a2dp_series") loadSeries(); }
+      else if (o.m === "summary" && o.test !== "conformance" && o.test !== "avrcp-conformance" && o.test !== "hfp-conformance") { showResult(o, dev_); $("c_result").classList.remove("hidden"); }
       return;
     }
     consoleLine(text, dev_);
@@ -928,16 +905,6 @@
         setup_note: $("c_a2_note").value.trim(),
       });
     });
-    $("c_cmp_load").addEventListener("click", loadSeries);
-    function openCompare(fmt) {
-      const a = $("c_cmp_a").value, b = $("c_cmp_b").value;
-      if (!a || !b) { banner("Pick two A2DP tests to compare (Refresh list first).", true); return; }
-      if (a === b) { banner("A and B are the same test: pick two different ones.", true); return; }
-      const url = "/api/classic/compare/" + encodeURIComponent(a) + "/" + encodeURIComponent(b) + "." + fmt;
-      if (fmt === "html") window.open(url, "_blank", "noopener"); else window.location.href = url;
-    }
-    $("c_cmp_html").addEventListener("click", function () { openCompare("html"); });
-    $("c_cmp_pdf").addEventListener("click", function () { openCompare("pdf"); });
     $("c_vol_test").addEventListener("click", async function () {
       const a = needAddr(); if (!a) return;
       consoleLine("[*] AVRCP absolute-volume test ...", dev());
@@ -971,7 +938,7 @@
     });
 
     document.querySelector('.lf-tab[data-tab="classic"]').addEventListener("click", function () {
-      loadPreflight(); drawAll(); loadSeries();
+      loadPreflight(); drawAll();
       if (dev() !== null && isReserved(dev())) { loadDevices(false); refreshInfo(true); }
     });
     window.addEventListener("resize", drawAll);
